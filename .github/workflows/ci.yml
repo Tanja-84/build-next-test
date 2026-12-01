@@ -1,0 +1,102 @@
+# CI Build-Next (HANDBOOK §7: «проверьте» = эти джобы зелёные).
+# core   — ядро и тесты без SDL3, gcc и clang, -Werror + проверка чистоты симуляции
+# native — приложение (SDL3 из FetchContent) с ASan и UBSan + тест темпа 60 тиков/с на реальных часах
+# web    — Emscripten 7.0.1: те же unit-тесты под node (эталонные хэши = native) +
+#          приёмочный smoke в Chromium (WebGL2, 60 тиков/с, без ошибок)
+# experimental — сборка на macOS и Windows (ещё не проверялась, ошибки не валят CI)
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  EMSDK_VERSION: "7.0.1"
+  PLAYWRIGHT_VERSION: "1.65.1"
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Core workflow (configure + build + test)
+        env:
+          CC: ${{ matrix.cc }}
+        run: cmake --workflow --preset core
+
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install SDL3 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libx11-dev libxext-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev \
+            wayland-protocols libegl-dev libgl-dev libdrm-dev libgbm-dev xvfb
+      - name: Native workflow (debug, ASan+UBSan, -Werror)
+        run: cmake --workflow --preset native
+      - name: Windowed run under Xvfb (OpenGL 3.3 present, 60 tps)
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" \
+            ./build/native-debug/build_next --seconds 4 --expect-tps 60 --screenshot frame.ppm
+      - name: GPU renderer against SW8 under Xvfb (Mesa llvmpipe, PSNR; 426x240 and classic 640x400)
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" ./build/native-debug/build_next --gpu-check
+          xvfb-run -a -s "-screen 0 1280x1024x24" ./build/native-debug/build_next --gpu-check --frame 640x400
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-frame
+          path: frame.ppm
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install Emscripten ${{ env.EMSDK_VERSION }}
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Web workflow (build + unit tests under node)
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          cmake --workflow --preset web
+      - name: Browser smoke test (Playwright Chromium)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null
+          npm install --no-save "playwright@$PLAYWRIGHT_VERSION"
+          npx playwright install --with-deps chromium
+          cd "$GITHUB_WORKSPACE"
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/web/smoke.cjs build/web-release 5 web-smoke.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-build
+          path: |
+            build/web-release/build_next.html
+            build/web-release/build_next.js
+            build/web-release/build_next.wasm
+            web-smoke.png
+
+  experimental:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: seanmiddleditch/gha-setup-ninja@v6
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Native release build + tests
+        run: cmake --workflow --preset core && cmake --preset native-release && cmake --build --preset native-release

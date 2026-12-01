@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Build-Next</title>
+  <style>
+    :root { --bg: #0b0d11; --fg: #d8dee9; --muted: #7b8597; --accent: #f59e0b; --panel: #141821; --border: #262c38; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+                 font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px 16px; }
+    /* ADR-0012: кадр игры 426×240 — 16:9; редактор и ?frame= не шире 16:10 — 4:3 (класс classic) */
+    #stage { width: min(100%, calc((100vh - 90px) * 16 / 9)); aspect-ratio: 16 / 9; background: #000;
+             border: 1px solid var(--border); position: relative; }
+    #stage.classic { width: min(100%, calc((100vh - 90px) * 4 / 3)); aspect-ratio: 4 / 3; }
+    /* canvas вне потока вёрстки: размер задаёт только #stage. SDL3 подгоняет
+       буфер canvas под его CSS-размер, и без absolute размеры зацикливаются. */
+    #canvas { position: absolute; inset: 0; display: block; width: 100% !important; height: 100% !important; outline: none; }
+    #bar { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; justify-content: center; color: var(--muted); }
+    #bar b { color: var(--fg); font-weight: 600; }
+    #status.ok b { color: #34d399; }
+    button { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--border);
+             border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div id="stage"><canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas></div>
+  <div id="bar">
+    <span id="status">загрузка…</span>
+    <span>tick <b id="tick">—</b></span>
+    <span>tps <b id="tps">—</b></span>
+    <span>fps <b id="fps">—</b></span>
+    <span>3D-кадр <b id="rus">—</b> мс</span>
+    <button id="fs" type="button">Fullscreen</button>
+    <span id="help-game">клик — мышь · WASD — ходьба · Shift — бег · кнопка мыши, Ctrl, F — огонь · 1 2 3, Q, колесо — оружие · пробел — прыжок · C — присесть · E — использовать · J — джетпак · N — свободная камера · F3 — вид · ?map=zoo — «Зоопарк эффектов» · ?mod=strider — мод «Шагоход» (F5 с ?dev=1 — перезагрузить сценарии) · ?edit=1 — редактор карт</span>
+    <span id="help-edit" hidden>редактор: F1 — подсказка · пробел — угол сектора · Enter — 2D/3D · Tab — свойства · Ctrl+Z/Y — отмена/повтор · Ctrl+S — сохранить в браузере (IndexedDB) · Ctrl+E — скачать BNMAP · F9 — играть / назад · ?edit=new — пустая карта · ?macro=slice.journal — собрать «срез» по журналу</span>
+  </div>
+  <script>
+    function modName() {
+      var m = new URLSearchParams(location.search).get('mod');
+      return m && /^[A-Za-z0-9_-]+$/.test(m) ? m : null;     /* только имя каталога в mods/ */
+    }
+    /* Редактор (M7): ?edit=1 — сохранённая в браузере карта или ?map= (по умолчанию slice),
+       ?edit=new — пустая, ?edit=NAME — тестовая карта NAME; ?macro=FILE — журнал действий
+       (файл рядом со страницей), ?speed=N — строк журнала за кадр. */
+    var Q = new URLSearchParams(location.search);
+    var EDIT = Q.get('edit');
+    var EDIT_SAVE = '/save/edit.bnmap';
+    function macroName() {
+      var m = Q.get('macro');
+      return m && /^[A-Za-z0-9_.-]+$/.test(m) && m.indexOf('..') < 0 ? m : null;
+    }
+    var Module = {
+      canvas: document.getElementById('canvas'),
+      /* ?map=slice|zoo|testbed|overlap|grid:N|showcase|traps|portals, ?view=3d|map|card, ?cam=x,y,z,ang,horiz,
+       * ?walk=1 (бот: срез или экскурсия по порталам), &takeover=1 (клавиша — управление игроку),
+       * ?renderer=gpu|truecolor (M9: GPU «Millennium» палитрой или true color, F4 — по кругу),
+       * ?gpuscale=N (M9.5: true color в N раз крупнее кадра, по умолчанию 3), ?frame=WxH (ADR-0012: кадр
+       * SW8, по умолчанию 426x240) → аргументы main() */
+      arguments: (function () {
+        var q = new URLSearchParams(location.search), a = [];
+        if (q.get('map') && !EDIT) a.push('--testmap', q.get('map'));
+        if (q.get('view')) a.push('--view', q.get('view'));
+        if (q.get('cam')) a.push('--cam', q.get('cam'));
+        if (modName()) a.push('--mod', '/mods/' + modName());
+        if (q.get('dev')) a.push('--dev');
+        if (q.get('walk') && !EDIT) a.push('--walkthrough');          /* M8: ?map=portals&walk=1 — экскурсия бота */
+        if (q.get('walk') && q.get('takeover') && !EDIT) a.push('--takeover');   /* клавиша — управление игроку */
+        if (q.get('renderer')) a.push('--renderer', q.get('renderer'));          /* M9: gpu — «Millennium», F4 — переключить */
+        var gs = /^[1-6]$/.exec(q.get('gpuscale') || '');                          /* M9.5: true color крупнее кадра в N раз */
+        if (gs) a.push('--gpu-scale', gs[0]);
+        var fr = /^(\d+)x(\d+)$/.exec(q.get('frame') || '');                     /* ADR-0012: ?frame=640x400 — классика */
+        if (fr) a.push('--frame', fr[1] + 'x' + fr[2]);
+        if (EDIT ? !fr || fr[1] * 10 <= fr[2] * 16 : fr && fr[1] * 10 <= fr[2] * 16)
+          document.getElementById('stage').classList.add('classic');
+        return a;
+      })(),
+      /* ?mod=NAME (M6): файлы мода — по списку mods/NAME/mod.txt — в виртуальную ФС до main() */
+      preRun: [function () {
+        if (!EDIT) return;
+        var a = Module.arguments, FS = Module.FS;
+        a.push('--edit', '--save', EDIT_SAVE, '--export', (EDIT === 'new' ? 'new' : (Q.get('map') || 'slice')) + '-edited.bnmap');
+        if (Q.get('speed')) a.push('--macro-speed', String(parseInt(Q.get('speed'), 10) || 0));
+        Module.addRunDependency('save');
+        FS.mkdir('/save');
+        FS.mount(IDBFS, {}, '/save');
+        FS.syncfs(true, function (err) {
+          if (err) console.error('[shell] IndexedDB: ' + err);
+          var saved = !err && FS.analyzePath(EDIT_SAVE).exists;
+          if (EDIT === 'new') a.push('--new-map');
+          else if (EDIT === '1' && saved && !macroName()) { a.push('--map', EDIT_SAVE); console.log('[shell] editor: map from IndexedDB'); }
+          else a.push('--testmap', EDIT === '1' ? (Q.get('map') || 'slice') : EDIT);
+          Module.removeRunDependency('save');
+        });
+        var macro = macroName();
+        if (macro) {
+          Module.addRunDependency('macro');
+          fetch(macro).then(function (r) {
+            if (!r.ok) throw new Error(macro + ': HTTP ' + r.status);
+            return r.arrayBuffer();
+          }).then(function (b) {
+            FS.writeFile('/macro.txt', new Uint8Array(b));
+            a.push('--edit-macro', '/macro.txt');
+            console.log('[shell] editor macro ' + macro + ': ' + b.byteLength + ' bytes');
+          }, function (e) { console.error('[shell] ' + e.message); })
+            .then(function () { Module.removeRunDependency('macro'); });
+        }
+      }, function () {
+        var name = modName();
+        if (!name) return;
+        Module.addRunDependency('mod');
+        var base = 'mods/' + name + '/', dir = '/mods/' + name;
+        Module.FS.mkdirTree(dir);
+        function get(f) {
+          return fetch(base + f).then(function (r) {
+            if (!r.ok) throw new Error(base + f + ': HTTP ' + r.status);
+            return r.arrayBuffer();
+          }).then(function (b) { Module.FS.writeFile(dir + '/' + f, new Uint8Array(b)); });
+        }
+        get('mod.txt').then(function () {
+          var text = new TextDecoder().decode(Module.FS.readFile(dir + '/mod.txt'));
+          var files = text.split('\n').map(function (l) { return l.replace(/#.*/, '').trim().split(/\s+/); })
+            .filter(function (w) { return w.length === 2 && w[0] !== 'name'; }).map(function (w) { return w[1]; });
+          return Promise.all(files.map(get));
+        }).then(function () { console.log('[shell] mod ' + name + ' downloaded'); },
+                function (e) { console.error('[shell] mod ' + name + ': ' + e.message); })
+          .then(function () { Module.removeRunDependency('mod'); });
+      }],
+      print: function (t) { console.log(t); },
+      printErr: function (t) { console.error(t); },
+      setStatus: function (t) { if (t) document.getElementById('status').textContent = t; },
+      onRuntimeInitialized: function () {
+        var st = document.getElementById('status');
+        st.innerHTML = '<b>работает</b>';
+        st.className = 'ok';
+        setInterval(function () {
+          document.getElementById('tick').textContent = Module._bn_debug_tick();
+          document.getElementById('tps').textContent = Module._bn_debug_tps();
+          document.getElementById('fps').textContent = Module._bn_debug_fps();
+          var us = Module._bn_debug_render_us();
+          document.getElementById('rus').textContent = us ? (us / 1000).toFixed(2) : '—';
+        }, 250);
+      }
+    };
+    /* Захват мыши: requestPointerLock работает только из обработчика жеста пользователя,
+       поэтому его вызывает оболочка. SDL3 сам видит pointer lock и шлёт относительное
+       движение (movementX/Y); отпускает — Esc (браузер). */
+    if (EDIT) {
+      document.getElementById('help-game').hidden = true;
+      document.getElementById('help-edit').hidden = false;
+      document.title = 'Build-Next — редактор';
+      /* браузерные сочетания (сохранить страницу, поиск, справка) — редактору */
+      window.addEventListener('keydown', function (e) {
+        var k = e.key.toLowerCase();
+        if ((e.ctrlKey || e.metaKey) && 'secqzyv'.indexOf(k) >= 0 && k.length === 1) e.preventDefault();
+        if (e.key === 'F1' || e.key === 'F9' || e.key === 'Tab' || e.key === ' ') e.preventDefault();
+      }, true);
+    }
+    document.getElementById('canvas').addEventListener('click', function (e) {
+      var c = e.currentTarget;
+      c.focus();
+      if (EDIT) return;                                   /* редактор: указатель свободен */
+      if (document.pointerLockElement !== c && c.requestPointerLock) {
+        var p = c.requestPointerLock();
+        if (p && p.catch) p.catch(function () {});
+      }
+    });
+    document.getElementById('fs').addEventListener('click', function () {
+      var el = document.getElementById('stage');
+      if (el.requestFullscreen) el.requestFullscreen();
+    });
+    window.addEventListener('error', function (e) {
+      document.getElementById('status').textContent = 'ошибка: ' + e.message;
+    });
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

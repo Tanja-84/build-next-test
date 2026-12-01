@@ -1,0 +1,6 @@
+# mod.txt — состав мода для движка (порядок важен: сценарии загружаются после встроенных).
+# Файлы pack и map делает сборка мода (CMake, цель mod_strider) штатными инструментами.
+name Strider
+script strider.lua
+tiles strider.bntiles
+map strider_slice.bnmap
