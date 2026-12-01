@@ -1,0 +1,122 @@
+# Ручная сборка релизных артефактов Build-Next: WebAssembly + Windows 7 (.exe).
+# Положите этот файл в .github/workflows/build-release.yml
+# Запуск: GitHub → Actions → "Build Web & Windows 7" → Run workflow.
+name: Build Web & Windows 7
+
+on:
+  workflow_dispatch:
+    inputs:
+      win_arch:
+        description: "Архитектура Windows 7 (.exe)"
+        required: true
+        default: "x64"
+        type: choice
+        options:
+          - x64
+          - x86
+      run_tests:
+        description: "Запускать unit-тесты перед упаковкой артефактов"
+        required: false
+        default: true
+        type: boolean
+
+env:
+  EMSDK_VERSION: "7.0.1"
+
+jobs:
+  web:
+    name: WebAssembly (Release)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install Emscripten ${{ env.EMSDK_VERSION }}
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Configure & build WebAssembly (web-release)
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          cmake --preset web-release
+          cmake --build --preset web-release
+
+      - name: Run unit tests under Node
+        if: ${{ inputs.run_tests }}
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          ctest --preset web-release --output-on-failure
+
+      - name: Stage web bundle
+        run: |
+          mkdir -p dist/web
+          cp build/web-release/build_next.html dist/web/build_next.html
+          cp build/web-release/build_next.html dist/web/index.html
+          cp build/web-release/build_next.js   dist/web/
+          cp build/web-release/build_next.wasm dist/web/
+          cp build/web-release/slice.journal   dist/web/
+          if [ -d build/web-release/mods ]; then
+            cp -r build/web-release/mods dist/web/mods
+          fi
+
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-next-web
+          path: dist/web/
+          if-no-files-found: error
+
+  windows7:
+    name: Windows 7 (.exe, ${{ inputs.win_arch }})
+    runs-on: windows-2025
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v6
+
+      - name: Setup MSVC (${{ inputs.win_arch }})
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ inputs.win_arch }}
+
+      - name: Configure Windows 7 Release (static CRT + static SDL3)
+        shell: pwsh
+        run: |
+          cmake --preset native-release `
+            -DBN_WERROR=OFF `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DCMAKE_C_FLAGS="/D_WIN32_WINNT=0x0601 /DWINVER=0x0601"
+
+      - name: Build Windows 7 Release
+        shell: pwsh
+        run: cmake --build --preset native-release
+
+      - name: Run tests
+        if: ${{ inputs.run_tests }}
+        shell: pwsh
+        run: ctest --preset native-release --output-on-failure
+
+      - name: Stage Windows 7 bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/win7 | Out-Null
+          Copy-Item build/native-release/build_next.exe dist/win7/
+          Copy-Item build/native-release/slice.journal  dist/win7/
+          if (Test-Path build/native-release/mods) {
+            Copy-Item -Recurse build/native-release/mods dist/win7/mods
+          }
+
+      - name: Upload Windows 7 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-next-win7-${{ inputs.win_arch }}
+          path: dist/win7/
+          if-no-files-found: error

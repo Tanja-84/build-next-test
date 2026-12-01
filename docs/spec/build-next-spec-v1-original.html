@@ -1,0 +1,1868 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Build-Next — Техническая спецификация и руководство по созданию ретро-движка (Duke Nukem 3D / C11 + WASM)</title>
+  <style>
+    :root {
+      --bg-body: #0c0f14;
+      --bg-surface: #131820;
+      --bg-elevated: #1a212c;
+      --bg-code: #0a0d12;
+      --border: #263040;
+      --border-strong: #37465d;
+      --text-main: #e6edf3;
+      --text-muted: #93a1b5;
+      --text-dim: #6c7b90;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --accent-hover: #fbbf24;
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.12);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.12);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.12);
+      --red: #f87171;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --sidebar-w: 290px;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, 'Courier New', monospace;
+    }
+
+    [data-theme="light"] {
+      --bg-body: #f4f6f9;
+      --bg-surface: #ffffff;
+      --bg-elevated: #eef2f7;
+      --bg-code: #161b22;
+      --border: #d7dfe9;
+      --border-strong: #b9c5d5;
+      --text-main: #111827;
+      --text-muted: #4b5563;
+      --text-dim: #6b7280;
+      --accent: #d97706;
+      --accent-soft: rgba(217, 119, 6, 0.12);
+      --accent-hover: #b45309;
+      --cyan: #0284c7;
+      --cyan-soft: rgba(2, 132, 199, 0.10);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.10);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg-body);
+      color: var(--text-main);
+      line-height: 1.68;
+      font-size: 15.5px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--cyan);
+      text-decoration: none;
+      border-bottom: 1px solid transparent;
+      transition: color 0.15s ease, border-color 0.15s ease;
+    }
+    a:hover {
+      color: var(--accent-hover);
+      border-bottom-color: var(--accent-hover);
+    }
+
+    /* Layout */
+    .app-layout {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: var(--sidebar-w);
+      height: 100vh;
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      z-index: 50;
+      transition: transform 0.25s ease;
+    }
+
+    .sidebar-header {
+      padding: 22px 20px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.08rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-main);
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent), #ea580c);
+      color: #111;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-mono);
+      font-weight: 900;
+      font-size: 0.95rem;
+      box-shadow: 0 0 16px rgba(245, 158, 11, 0.35);
+      flex-shrink: 0;
+    }
+    .brand-sub {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      margin-top: 6px;
+      font-family: var(--font-mono);
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 12px 24px;
+    }
+    .nav-group-title {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--text-dim);
+      padding: 10px 10px 6px;
+    }
+    .nav-link {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      font-size: 0.88rem;
+      font-weight: 500;
+      border: none;
+      margin-bottom: 2px;
+      transition: all 0.15s ease;
+    }
+    .nav-link:hover {
+      background: var(--bg-elevated);
+      color: var(--text-main);
+      border-bottom: none;
+    }
+    .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .nav-link.sub {
+      padding-left: 26px;
+      font-size: 0.82rem;
+    }
+    .nav-num {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      opacity: 0.75;
+      min-width: 24px;
+    }
+
+    .sidebar-footer {
+      padding: 14px 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-tool {
+      flex: 1;
+      background: var(--bg-elevated);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .btn-tool:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* Mobile top bar */
+    .mobile-bar {
+      display: none;
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .menu-btn {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* Main Content */
+    .main {
+      margin-left: var(--sidebar-w);
+      flex: 1;
+      min-width: 0;
+    }
+    .container {
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 40px 44px 96px;
+    }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.12) 0%, rgba(56, 189, 248, 0.08) 55%, var(--bg-surface) 100%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 36px 38px;
+      margin-bottom: 36px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(to right, rgba(255,255,255,0.025) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.025) 1px, transparent 1px);
+      background-size: 28px 28px;
+      pointer-events: none;
+    }
+    .hero-inner { position: relative; z-index: 1; }
+    .hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+    }
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: 2.15rem;
+      line-height: 1.2;
+      font-weight: 850;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 0 0 22px;
+      color: var(--text-muted);
+      font-size: 1.02rem;
+      max-width: 820px;
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+    }
+    .badge.amber { color: var(--accent); border-color: rgba(245, 158, 11, 0.35); background: var(--accent-soft); }
+    .badge.cyan { color: var(--cyan); border-color: rgba(56, 189, 248, 0.35); background: var(--cyan-soft); }
+    .badge.green { color: var(--green); border-color: rgba(52, 211, 153, 0.35); background: var(--green-soft); }
+    .badge.purple { color: var(--purple); border-color: rgba(167, 139, 250, 0.35); background: var(--purple-soft); }
+
+    /* Stat grid */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+    }
+    .stat-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .stat-label {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-dim);
+      font-weight: 700;
+    }
+    .stat-val {
+      font-family: var(--font-mono);
+      font-size: 1.18rem;
+      font-weight: 800;
+      color: var(--text-main);
+      margin: 4px 0 2px;
+    }
+    .stat-sub {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    /* Sections */
+    section {
+      margin-bottom: 52px;
+      scroll-margin-top: 24px;
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 2px solid var(--border);
+      margin-bottom: 22px;
+    }
+    .sec-badge {
+      font-family: var(--font-mono);
+      font-weight: 800;
+      font-size: 0.9rem;
+      color: #111;
+      background: var(--accent);
+      padding: 4px 10px;
+      border-radius: 6px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 1.55rem;
+      font-weight: 800;
+      letter-spacing: -0.015em;
+    }
+    h3 {
+      margin: 28px 0 12px;
+      font-size: 1.18rem;
+      font-weight: 750;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      scroll-margin-top: 24px;
+    }
+    h3 .sub-idx {
+      font-family: var(--font-mono);
+      font-size: 0.86rem;
+      color: var(--accent);
+    }
+    h4 {
+      margin: 20px 0 8px;
+      font-size: 1.02rem;
+      font-weight: 700;
+      color: var(--cyan);
+    }
+
+    p { margin: 0 0 14px; }
+    ul, ol { margin: 0 0 16px; padding-left: 22px; }
+    li { margin-bottom: 7px; }
+    li strong { color: var(--text-main); }
+
+    /* Inline code */
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      padding: 1.5px 6px;
+      border-radius: 5px;
+      color: var(--accent-hover);
+    }
+    [data-theme="light"] code {
+      color: #b45309;
+    }
+
+    /* Callouts */
+    .callout {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 16px 20px;
+      margin: 18px 0 22px;
+    }
+    .callout.cyan { border-left-color: var(--cyan); }
+    .callout.green { border-left-color: var(--green); }
+    .callout.purple { border-left-color: var(--purple); }
+    .callout-title {
+      font-weight: 750;
+      font-size: 0.92rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .callout.cyan .callout-title { color: var(--cyan); }
+    .callout.green .callout-title { color: var(--green); }
+    .callout.purple .callout-title { color: var(--purple); }
+
+    /* Cards Grid */
+    .cards-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+      margin: 18px 0 24px;
+    }
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    .card:hover {
+      border-color: var(--border-strong);
+    }
+    .card-title {
+      font-weight: 750;
+      font-size: 1rem;
+      margin: 0 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+
+    /* Code blocks */
+    .code-wrap {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin: 18px 0 24px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 14px;
+      background: #141a23;
+      border-bottom: 1px solid #222c3a;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: #93a1b5;
+    }
+    .code-lang {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dots {
+      display: inline-flex;
+      gap: 5px;
+    }
+    .dots span {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .dots span:nth-child(1) { background: #ef4444; }
+    .dots span:nth-child(2) { background: #f59e0b; }
+    .dots span:nth-child(3) { background: #22c55e; }
+
+    .copy-btn {
+      background: #1e293b;
+      color: #cbd5e1;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .copy-btn:hover {
+      background: var(--accent);
+      color: #111;
+      border-color: var(--accent);
+    }
+    .copy-btn.copied {
+      background: var(--green);
+      color: #092018;
+      border-color: var(--green);
+    }
+    pre {
+      margin: 0;
+      padding: 16px 18px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      line-height: 1.58;
+      color: #e2e8f0;
+    }
+    pre code {
+      background: none;
+      border: none;
+      padding: 0;
+      color: inherit;
+      font-size: inherit;
+    }
+    /* Syntax highlights */
+    .tok-kw { color: #c084fc; font-weight: 600; }
+    .tok-ty { color: #38bdf8; }
+    .tok-pp { color: #f472b6; }
+    .tok-num { color: #fbbf24; }
+    .tok-str { color: #34d399; }
+    .tok-com { color: #64748b; font-style: italic; }
+    .tok-fn { color: #60a5fa; }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin: 18px 0 26px;
+      background: var(--bg-surface);
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    thead th {
+      background: var(--bg-elevated);
+      color: var(--text-main);
+      font-weight: 750;
+      text-align: left;
+      padding: 13px 16px;
+      border-bottom: 2px solid var(--border-strong);
+      font-size: 0.84rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    tbody td {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+    [data-theme="light"] tbody tr:hover { background: rgba(15, 23, 42, 0.025); }
+
+    .col-highlight {
+      background: rgba(245, 158, 11, 0.05);
+    }
+    thead th.col-highlight {
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    /* Pipeline Stepper */
+    .pipeline {
+      display: grid;
+      gap: 12px;
+      margin: 18px 0 24px;
+    }
+    .pipe-step {
+      display: grid;
+      grid-template-columns: 44px 1fr;
+      gap: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 18px;
+      align-items: start;
+    }
+    .pipe-num {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: var(--accent-soft);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      font-size: 0.92rem;
+    }
+    .pipe-body h5 {
+      margin: 0 0 5px;
+      font-size: 0.98rem;
+      color: var(--text-main);
+    }
+    .pipe-body p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.91rem;
+    }
+
+    /* Visual Architecture Diagram */
+    .arch-diagram {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      margin: 20px 0 26px;
+      box-shadow: var(--shadow);
+    }
+    .arch-layer {
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 16px;
+      background: var(--bg-elevated);
+    }
+    .arch-layer.browser {
+      border-color: rgba(56, 189, 248, 0.45);
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.09), rgba(56, 189, 248, 0.02));
+    }
+    .arch-layer.wasm {
+      border-color: rgba(245, 158, 11, 0.5);
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.09), rgba(245, 158, 11, 0.02));
+    }
+    .arch-label {
+      font-family: var(--font-mono);
+      font-weight: 800;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .arch-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .arch-chip {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      padding: 5px 10px;
+      border-radius: 6px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+    }
+    .arch-bridge {
+      text-align: center;
+      padding: 10px 0;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--cyan);
+      font-weight: 700;
+    }
+    .arch-columns {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .arch-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 13px 14px;
+    }
+    .arch-box-title {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 800;
+      color: var(--accent);
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+    .arch-box ul {
+      margin: 0;
+      padding-left: 16px;
+      font-family: var(--font-mono);
+      font-size: 0.77rem;
+      color: var(--text-muted);
+    }
+    .arch-box li { margin-bottom: 4px; }
+
+    /* Roadmap Interactive Checklist */
+    .roadmap-progress {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      margin-bottom: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .progress-bar-outer {
+      flex: 1;
+      min-width: 200px;
+      height: 10px;
+      background: var(--bg-elevated);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-bar-inner {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--green));
+      transition: width 0.25s ease;
+    }
+    .progress-text {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 0.88rem;
+      color: var(--accent);
+    }
+
+    .phase-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 22px;
+      margin-bottom: 14px;
+    }
+    .phase-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .phase-title {
+      font-weight: 800;
+      font-size: 1.04rem;
+      color: var(--text-main);
+    }
+    .phase-weeks {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--cyan-soft);
+      color: var(--cyan);
+      font-weight: 700;
+    }
+    .task-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .task-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 7px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .task-item:hover { background: var(--bg-elevated); }
+    .task-item input[type="checkbox"] {
+      margin-top: 4px;
+      accent-color: var(--accent);
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .task-item.done span {
+      text-decoration: line-through;
+      color: var(--text-dim);
+    }
+
+    /* Reference Filter */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .filter-pill {
+      background: var(--bg-surface);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 13px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .filter-pill:hover, .filter-pill.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .ext-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-weight: 600;
+    }
+    .ext-link::after {
+      content: "↗";
+      font-size: 0.82em;
+      opacity: 0.8;
+    }
+
+    /* Formula highlight */
+    .math {
+      font-family: var(--font-mono);
+      background: var(--cyan-soft);
+      color: var(--cyan);
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 0.88em;
+    }
+
+    /* Footer */
+    .doc-footer {
+      margin-top: 64px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      color: var(--text-dim);
+      font-size: 0.85rem;
+    }
+
+    /* Responsive */
+    @media (max-width: 1024px) {
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+      .arch-columns { grid-template-columns: 1fr; }
+      .cards-2 { grid-template-columns: 1fr; }
+      .container { padding: 28px 24px 72px; }
+    }
+    @media (max-width: 860px) {
+      .mobile-bar { display: flex; }
+      .sidebar { transform: translateX(-100%); }
+      .sidebar.open { transform: translateX(0); box-shadow: 0 0 40px rgba(0,0,0,0.6); }
+      .main { margin-left: 0; }
+      .hero { padding: 24px 20px; }
+      .hero h1 { font-size: 1.65rem; }
+    }
+
+    /* Print */
+    @media print {
+      .sidebar, .mobile-bar, .copy-btn, .filter-bar, .btn-tool { display: none !important; }
+      .main { margin-left: 0 !important; }
+      body { background: #fff; color: #111; font-size: 11pt; }
+      .hero, .card, .table-wrap, .code-wrap, .arch-diagram, .phase-card {
+        box-shadow: none !important;
+        break-inside: avoid;
+      }
+      a { color: #0369a1; text-decoration: underline; }
+    }
+  </style>
+</head>
+<body>
+
+<div class="mobile-bar">
+  <div class="brand">
+    <span class="brand-icon">BN</span>
+    <span>Build-Next Spec</span>
+  </div>
+  <button class="menu-btn" id="menuToggle" aria-label="Меню">☰ Разделы</button>
+</div>
+
+<div class="app-layout">
+  <!-- SIDEBAR -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="brand">
+        <span class="brand-icon">BN</span>
+        <span>BUILD-NEXT</span>
+      </div>
+      <div class="brand-sub">Duke3D / C11 + WebAssembly Spec</div>
+    </div>
+
+    <nav class="sidebar-nav" id="tocNav">
+      <div class="nav-group-title">Навигация по спецификации</div>
+      <a class="nav-link active" href="#sec-1"><span class="nav-num">01</span>Оригинальный Build Engine</a>
+      <a class="nav-link sub" href="#sec-1-1">1.1 Структуры данных (build.h)</a>
+      <a class="nav-link sub" href="#sec-1-2">1.2 Конвейер drawrooms()</a>
+      <a class="nav-link sub" href="#sec-1-3">1.3 Математика, наклоны и палитры</a>
+      <a class="nav-link sub" href="#sec-1-4">1.4 Физика, SE-эффекты и CON</a>
+
+      <a class="nav-link" href="#sec-2"><span class="nav-num">02</span>Научная база и источники</a>
+
+      <a class="nav-link" href="#sec-3"><span class="nav-num">03</span>Улучшения Build-Next</a>
+      <a class="nav-link sub" href="#sec-3-1">3.1 Матрица улучшений</a>
+      <a class="nav-link sub" href="#sec-3-2">3.2 Deep Dive: TROR, шейдеры, воксели</a>
+
+      <a class="nav-link" href="#sec-4"><span class="nav-num">04</span>C11 в браузере (WASM)</a>
+      <a class="nav-link sub" href="#sec-4-1">4.1 Архитектура слоёв</a>
+      <a class="nav-link sub" href="#sec-4-2">4.2 Портирование под Emscripten</a>
+
+      <a class="nav-link" href="#sec-5"><span class="nav-num">05</span>Структура кода и сборка</a>
+      <a class="nav-link" href="#sec-6"><span class="nav-num">06</span>Дорожная карта (16 недель)</a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <button class="btn-tool" id="themeToggle" title="Переключить светлую/тёмную тему">◐ Тема</button>
+      <button class="btn-tool" onclick="window.print()" title="Распечатать или сохранить в PDF">⎙ Печать / PDF</button>
+    </div>
+  </aside>
+
+  <!-- MAIN CONTENT -->
+  <main class="main">
+    <div class="container">
+
+      <!-- HERO -->
+      <header class="hero">
+        <div class="hero-inner">
+          <div class="hero-kicker">⚙ Техническая спецификация и инженерное руководство</div>
+          <h1>Архитектура ретро-движка класса «Build-Next» на базе Duke Nukem 3D для WebAssembly</h1>
+          <p>
+            Полный разбор оригинального движка <strong>Build Engine</strong> (Кен Сильверман, 1995–1996) и игровой логики
+            <strong>Duke Nukem 3D</strong> (3D Realms), подборка фундаментальных научных работ и современных открытых форков,
+            а также пошаговый план создания собственного модернизированного C11-движка с <strong>TROR</strong>, динамическим PBR/палитровым
+            освещением, вокселями и нативным запуском в браузере через <strong>Emscripten + WebGL2</strong>.
+          </p>
+
+          <div class="badges">
+            <span class="badge amber">C11 + Fixed-Point 16.16</span>
+            <span class="badge cyan">Emscripten / WASM SIMD128</span>
+            <span class="badge green">WebGL2 (GLES3) + Classic SW</span>
+            <span class="badge purple">TROR &amp; Non-Euclidean Portals</span>
+            <span class="badge">Greedy Meshing Voxels</span>
+            <span class="badge">WebRTC Rollback Netcode</span>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label">Лимит секторов</div>
+              <div class="stat-val">1 024 → 16 384+</div>
+              <div class="stat-sub">32-битные индексы + TROR</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Лимит стен / спрайтов</div>
+              <div class="stat-val">8K/4K → 65 536+</div>
+              <div class="stat-sub">Двусвязные O(k) списки</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Симуляция / Рендер</div>
+              <div class="stat-val">60 Гц → 240 FPS</div>
+              <div class="stat-sub">Субпиксельная интерполяция</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Draw Calls на кадр</div>
+              <div class="stat-val">10–30 батчей</div>
+              <div class="stat-sub">Luebke-Georges Portal Culling</div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- SECTION 1 -->
+      <section id="sec-1">
+        <div class="section-head">
+          <span class="sec-badge">01</span>
+          <h2>Архитектура оригинального Duke Nukem 3D и Build Engine</h2>
+        </div>
+
+        <p>
+          Оригинальный проект разделён на два монолитных модуля на языке C (изначально под компилятор Watcom C/C++ для DOS с критическими вставками на ассемблере x86 для 486/Pentium):
+        </p>
+
+        <div class="cards-2">
+          <div class="card">
+            <div class="card-title"><span style="color:var(--accent)">■</span> Engine Module (<code>engine.c</code>, <code>build.h</code>, <code>a.asm</code>)</div>
+            <p>Чисто 2.5D-портальный рендерер, фиксированная математика, физика столкновений, работа с файловыми архивами <code>.GRP</code>, кэшированием <code>cache1d.c</code> и 8-битными палитрами.</p>
+          </div>
+          <div class="card">
+            <div class="card-title"><span style="color:var(--cyan)">■</span> Game Module (<code>game.c</code>, <code>actors.c</code>, <code>player.c</code>, <code>sector.c</code>, <code>gamedef.c</code>)</div>
+            <p>Игровая логика, ИИ противников, компилятор и виртуальная машина скриптов <code>.CON</code>, обработка Sector Effectors, HUD и сетевой код синхронизации.</p>
+          </div>
+        </div>
+
+        <div class="callout">
+          <div class="callout-title">Главное отличие Build от Doom (id Tech 1)</div>
+          Полный <strong>отказ от статического BSP-дерева</strong>. В Doom геометрия уровня предварительно компилируется в BSP, из-за чего стены принципиально не могут двигаться по осям X/Y. В Build геометрия динамична в реальном времени: секторы могут вращаться, сдвигаться, взрываться, сжиматься и даже перекрываться в пространстве (<strong>неевклидова геометрия</strong>).
+        </div>
+
+        <!-- 1.1 -->
+        <h3 id="sec-1-1"><span class="sub-idx">1.1</span> Базовые структуры данных (<code>build.h</code>)</h3>
+        <p>
+          Внутренне оригинальный <code>engine.c</code> избегал массивов структур ради оптимизации кэша CPU (использовал параллельные массивы примитивов — ранний прообраз современного <em>Data-Oriented Design / SoA</em>), однако публичный API движка строится вокруг трёх глобальных массивов структур: <code>sector[]</code>, <code>wall[]</code> и <code>sprite[]</code>.
+        </p>
+
+        <div class="code-wrap">
+          <div class="code-header">
+            <span class="code-lang"><span class="dots"><span></span><span></span><span></span></span><span>build.h — Ядро структур мира Build Engine (C11)</span></span>
+            <button class="copy-btn" data-copy>Копировать</button>
+          </div>
+          <pre><code class="lang-c">#define MAXSECTORS 1024  // В Build-Next расширяем до 16384+
+#define MAXWALLS   8192  // В Build-Next расширяем до 65536+
+#define MAXSPRITES 4096  // В Build-Next расширяем до 65536+
+
+// 1. СЕКТОР (Замкнутый 2D-полигон произвольной формы, может быть невыпуклым и с «островами»)
+typedef struct {
+    int16_t wallptr, wallnum;             // Индекс первой стены и кол-во стен сектора
+    int32_t ceilingz, floorz;             // Высоты потолка и пола (Z направлена ВНИЗ, масштаб 16:1 к X/Y)
+    int16_t ceilingstat, floorstat;       // Битовые флаги (параллакс неба, наклон, отражение, текстурные флаги)
+    int16_t ceilingpicnum, ceilingheinum; // ID текстуры и коэффициент наклона (slope) потолка
+    int8_t  ceilingshade;                 // Освещённость потолка (-128..127)
+    uint8_t ceilingpal, ceilingxpanning, ceilingypanning;
+    int16_t floorpicnum, floorheinum;     // ID текстуры и наклон пола
+    int8_t  floorshade;
+    uint8_t floorpal, floorxpanning, floorypanning;
+    uint8_t visibility, filler;           // Коэффициент затухания света с расстоянием (туман сектора)
+    int16_t lotag, hitag, extra;          // Игровые теги (триггеры, типы дверей/воды/лифтов)
+} sectortype;
+
+// 2. СТЕНА (Направленный отрезок по часовой стрелке; внутренние «острова» — против часовой)
+typedef struct {
+    int32_t x, y;                         // Начальная точка стены в мировых координатах
+    int16_t point2;                       // Индекс следующей стены в контуре (замкнутый цикл)
+    int16_t nextwall;                     // Индекс парной стены в соседнем секторе (-1 если глухая стена)
+    int16_t nextsector;                   // Индекс соседнего сектора через портал (-1 если глухая)
+    int16_t cstat;                        // Флаги: блокировка, 1-way/masked, прозрачность, hitscan, флип
+    int16_t picnum, overpicnum;           // Основная текстура и текстура маскированной решётки/стекла
+    int8_t  shade;                        // Индивидуальная яркость стены
+    uint8_t pal, xrepeat, yrepeat;        // Палитра и UV-масштаб текстуры
+    uint8_t xpanning, ypanning;           // UV-смещение текстуры
+    int16_t lotag, hitag, extra;          // Игровые теги
+} walltype;
+
+// 3. СПРАЙТ (Любой объект: враг, пуля, предмет, источник эффекта, декаль, воксель)
+typedef struct {
+    int32_t x, y, z;                      // Позиция в мире
+    int16_t cstat;                        // Флаги: billboard / wall-aligned / floor-aligned / невидимый / блок
+    int16_t picnum;                       // ID тайла (или индекс вокселя/3D-модели в расширении)
+    int8_t  shade;
+    uint8_t pal, clipdist, filler;
+    uint8_t xrepeat, yrepeat;             // Размер спрайта
+    int8_t  xoffset, yoffset;
+    int16_t sectnum, statnum;             // Текущий сектор и «статус» (связный список для быстрого обхода ИИ)
+    int16_t ang, owner, xvel, yvel, zvel; // Угол (0..2047), владелец, вектор скорости
+    int16_t lotag, hitag, extra;
+} spritetype;</code></pre>
+        </div>
+
+        <div class="callout cyan">
+          <div class="callout-title">Критическая оптимизация — Двусвязные списки спрайтов</div>
+          Вместо линейного перебора массива <code>sprite[MAXSPRITES]</code> каждый кадр, Build поддерживает две системы встроенных списков (через массивы <code>headspritesect</code>/<code>nextspritesect</code> и <code>headspritestat</code>/<code>nextspritestat</code>). Это позволяет за <span class="math">O(k)</span> обойти все спрайты <em>только внутри видимого сектора</em> или обработать <em>только активных врагов</em> (например, <code>statnum == STAT_ACTOR</code>).
+        </div>
+
+        <!-- 1.2 -->
+        <h3 id="sec-1-2"><span class="sub-idx">1.2</span> Конвейер классического рендерера Build (<code>drawrooms</code>)</h3>
+        <p>
+          В отличие от Doom с его гарантированным порядком обхода по BSP, Build реализует динамический <strong>портальный обход с группировкой стен в «пучки» (Bunches)</strong> и поколоночным отсечением:
+        </p>
+
+        <div class="pipeline">
+          <div class="pipe-step">
+            <div class="pipe-num">1</div>
+            <div class="pipe-body">
+              <h5>Определение стартового сектора — <code>updatesector()</code></h5>
+              <p>Использует пространственную когерентность: сначала проверяет <code>lastKnownSectorID</code> алгоритмом принадлежности точки полигону <code>inside(x, y, sect)</code> (ray-casting по чётности пересечений), затем соседние секторы через порталы, и только при телепортации делает полный перебор.</p>
+            </div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">2</div>
+            <div class="pipe-body">
+              <h5>Портальный обход и сбор «пучков» — <code>scansector()</code></h5>
+              <p>Начиная от сектора камеры, движок находит обращённые к камере стены (backface culling через знак 2D векторного произведения) и объединяет смежные видимые стены в непрерывные цепочки — <strong>bunches</strong>. Посещённый сектор помечается в битовом массиве <code>gotsector[]</code>.</p>
+            </div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">3</div>
+            <div class="pipe-body">
+              <h5>Сортировка пучков — <code>wallfront()</code></h5>
+              <p>Вместо полной сортировки всех стен сортируются только пучки — их немного, поэтому используется <span class="math">O(n²)</span> сравнение перекрывающихся по экранной оси X пучков. Для пары перекрывающихся пучков ищется первая пара стен с общим X-интервалом и выполняется геометрический тест, какая стена ближе к камере.</p>
+            </div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">4</div>
+            <div class="pipe-body">
+              <h5>Окклюзия по колонкам — <code>umost[]</code> и <code>dmost[]</code></h5>
+              <p>Экран рендерится <strong>от верхнего и нижнего краёв к центру</strong>. Два массива размером <code>xdim</code> хранят верхнюю (<code>umost[x]</code>) и нижнюю (<code>dmost[x]</code>) границы незакрашенной области каждого столбца. Глухая стена полностью закрывает колонку (<code>umost[x] &gt;= dmost[x]</code>) и уменьшает счётчик открытых колонок — при достижении нуля рендеринг твёрдой геометрии немедленно прекращается (идеальный <em>early-out</em>). Портал (<code>nextsector &gt;= 0</code>) рисует лишь верхнюю/нижнюю ступеньки, сужает окно портала и добавляет соседний сектор в стек обхода.</p>
+            </div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">5</div>
+            <div class="pipe-body">
+              <h5>Полы и потолки — <code>ceilscan</code>, <code>florscan</code>, <code>hline</code></h5>
+              <p>Полы и потолки — это зазоры между предыдущей границей <code>umost</code>/<code>dmost</code> и краем текущей стены. Вертикальные диапазоны конвертируются в горизонтальные сканлайны (<code>span_v2h</code>), чтобы текстурировать пол по строкам с постоянной глубиной Z (аффинно, без деления на каждый пиксель).</p>
+            </div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">6</div>
+            <div class="pipe-body">
+              <h5>Маскированные стены и спрайты — <code>animatesprites()</code> + <code>drawmasks()</code></h5>
+              <p>После отрисовки всей непрозрачной геометрии управление возвращается игровому модулю для модификации массива видимых спрайтов <code>tsprite[MAXSPRITESONSCREEN]</code> (анимация, выбор одного из 8 ракурсов, тени). Затем <code>drawmasks()</code> сортирует спрайты методом Шелла (Shell Sort) и рисует их вместе с решётками и стёклами в порядке <strong>от дальнего к ближнему</strong>.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1.3 -->
+        <h3 id="sec-1-3"><span class="sub-idx">1.3</span> Математика, наклоны, Y-Shearing и палитровые трюки</h3>
+        <ul>
+          <li><strong>Фиксированная точка и таблицы тригонометрии:</strong> углы хранятся в диапазоне <code>0..2047</code> (11 бит на полный круг 360°), таблица <code>sintable[2048]</code> хранит значения sin в масштабе <code>[-16384..16384]</code>, при этом <span class="math">cos(α) = sintable[(α + 512) &amp; 2047]</span>. Это гарантирует битовую детерминированность физики на любых CPU.</li>
+          <li><strong>Наклонные поверхности (Slopes):</strong> наклон задаётся через <code>floorheinum</code> / <code>ceilingheinum</code> относительно <strong>первой стены сектора</strong> (<code>wall[sector.wallptr]</code>), служащей «петлёй» (hinge). Высота в любой точке (x, y) вычисляется через перпендикулярное расстояние до этой стены — так создаются рампы, крыши, овраги и динамически качающиеся палубы без изменения 2D-топологии.</li>
+          <li><strong>Y-Shearing (псевдо-наклон камеры):</strong> классический Build не вращает камеру по оси pitch в 3D; вместо этого он сдвигает линию горизонта (<code>horiz</code>) вверх/вниз. Отсюда характерное трапециевидное искажение вертикалей при взгляде сильно вверх или вниз.</li>
+          <li><strong>8-битная палитра и таблицы освещения (<code>PALETTE.DAT</code>):</strong> вместо расчёта RGB-освещения на пиксель используется табличный поиск:
+            <ul>
+              <li><code>palette[768]</code> — базовая палитра 256 цветов (6-битный VGA RGB <code>0..63</code>).</li>
+              <li><code>palookup[numpalookups][32][256]</code> — 32 уровня затемнения (shade tables) плюс альтернативные палитры (синяя для воды, красная для ПНВ/урона, перекраска врагов).</li>
+              <li><code>transluc[256][256]</code> — предрасчитанная матрица смешивания 66%/33% (и обратная 33%/66%) для полупрозрачности за одно обращение к памяти.</li>
+            </ul>
+          </li>
+          <li><strong>Портальные зеркала и камеры безопасности:</strong> зеркало — это повторный вызов <code>drawrooms()</code> из отражённой позиции камеры с реверсом оси X и клиппингом по контуру стены-зеркала. Камеры видеонаблюдения (<code>viewscreen</code>) рендерят сцену прямо в буфер текстуры (<code>setviewtotile</code>), накладываемый на любой экран в игровом мире.</li>
+        </ul>
+
+        <!-- 1.4 -->
+        <h3 id="sec-1-4"><span class="sub-idx">1.4</span> Физика, геймплейная система и форматы ресурсов Duke Nukem 3D</h3>
+        <div class="cards-2">
+          <div class="card">
+            <div class="card-title">Четыре столпа физики Build</div>
+            <ul>
+              <li><code>clipmove()</code> — перемещает цилиндр/квадрат по 2D-вектору с автоматическим скольжением вдоль стен (<em>wall-sliding</em>) и проверкой высоты ступенек (<code>flordist</code>, <code>ceildist</code>).</li>
+              <li><code>pushmove()</code> — мягкое выталкивание объекта из пересекающихся стен при движении геометрии.</li>
+              <li><code>getzrange()</code> — возвращает минимальную высоту потолка и максимальную высоту пола в радиусе объекта (с учётом наклонов и твёрдых спрайтов-мостов).</li>
+              <li><code>hitscan()</code> &amp; <code>cansee()</code> — точный 3D-рейкаст по порталам и спрайтам для мгновенной стрельбы, лазеров и проверки прямой видимости.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">Sector Effectors, CON-скрипты и форматы</div>
+            <ul>
+              <li><strong>Sector Effectors (SE):</strong> вся интерактивность (вращающиеся шестерни <code>SE 0</code>, землетрясения <code>SE 2</code>, прожекторы <code>SE 3</code>, поезда метро <code>SE 6</code>, бесшовная вода/телепорты <code>SE 7</code>, раздвижные двери <code>SE 20</code>, разрушаемые стены <code>C-9</code> + <code>SE 13</code>) задаётся служебными спрайтами <code>SECTOREFFECTOR</code>, <code>ACTIVATOR</code>, <code>MASTERSWITCH</code> через связки <code>lotag</code> и <code>hitag</code>.</li>
+              <li><strong>Скриптовый язык CON:</strong> текстовые <code>GAME.CON</code>, <code>USER.CON</code>, <code>DEFS.CON</code> компилируются модулем <code>gamedef.c</code> на старте в компактный байт-код <code>int32_t script[]</code>.</li>
+              <li><strong>Форматы:</strong> <code>.GRP</code> (несжатый контейнер с 12-байтным заголовком <code>"KenSilverman"</code>), <code>.ART</code> (тайлы, хранимые <em>по столбцам</em> ради кэша CPU), <code>.MAP</code> v7 (бинарный дамп массивов <code>sector</code>/<code>wall</code>/<code>sprite</code>).</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 2 -->
+      <section id="sec-2">
+        <div class="section-head">
+          <span class="sec-badge">02</span>
+          <h2>Научная база и ключевые источники для изучения</h2>
+        </div>
+
+        <p>
+          Проверенные фундаментальные научные публикации, авторская документация Кена Сильвермана и открытые репозитории современных форков, на которые опирается архитектура <strong>Build-Next</strong>:
+        </p>
+
+        <div class="filter-bar" id="refFilterBar">
+          <button class="filter-pill active" data-filter="all">Все источники (11)</button>
+          <button class="filter-pill" data-filter="paper">Научные работы</button>
+          <button class="filter-pill" data-filter="original">Первоисточники и код</button>
+          <button class="filter-pill" data-filter="fork">Современные форки</button>
+          <button class="filter-pill" data-filter="tech">Воксели, WASM и аудио</button>
+        </div>
+
+        <div class="table-wrap">
+          <table id="refsTable">
+            <thead>
+              <tr>
+                <th style="width:19%">Категория</th>
+                <th style="width:33%">Источник / Работа (кликабельно)</th>
+                <th style="width:48%">Что именно забрать в проект</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-cat="paper">
+                <td><span class="badge purple">Научная работа</span></td>
+                <td>
+                  <a class="ext-link" href="https://www.researchgate.net/publication/234793986_Towards_Image_Realism_with_Interactive_Update_Rates_in_Complex_Virtual_Building_Environments%27%27" target="_blank" rel="noopener noreferrer">Airey, Rohlf, Brooks (1990)</a><br>
+                  <small style="color:var(--text-muted)">Towards Image Realism with Interactive Update Rates in Complex Virtual Building Environments (ACM SIGGRAPH)</small>
+                </td>
+                <td>Фундамент пространственной декомпозиции сцен на ячейки и порталы (<em>Cells &amp; Portals</em>), базовые оценки Potentially Visible Sets (PVS) и адаптивная детализация.</td>
+              </tr>
+              <tr data-cat="paper">
+                <td><span class="badge purple">Научная работа</span></td>
+                <td>
+                  <a class="ext-link" href="https://people.csail.mit.edu/teller/pubs/siggraph91.pdf" target="_blank" rel="noopener noreferrer">Teller &amp; Séquin (1991) — PDF</a><br>
+                  <small style="color:var(--text-muted)">Visibility Preprocessing for Interactive Walkthroughs (SIGGRAPH '91, MIT CSAIL)</small>
+                </td>
+                <td>Математический аппарат отсечения лучей видимости через последовательность порталов (2D/3D frustum clipping, linear separability, предзагрузка видимых ячеек).</td>
+              </tr>
+              <tr data-cat="paper">
+                <td><span class="badge purple">Научная работа</span></td>
+                <td>
+                  <a class="ext-link" href="https://www.semanticscholar.org/paper/76a7646108346d7c78e1cedcba18af1c063eb0f0" target="_blank" rel="noopener noreferrer">David Luebke &amp; Chris Georges (1995)</a><br>
+                  <small style="color:var(--text-muted)">Portals and Mirrors: Simple, Fast Evaluation of Potentially Visible Sets (ACM I3D '95)</small>
+                </td>
+                <td><strong>Ключевой алгоритм нашего рендерера:</strong> динамическое вычисление видимости через 2D screen-space bounding boxes порталов без предрасчёта + рекурсивные зеркала и неевклидовы порталы.</td>
+              </tr>
+              <tr data-cat="original">
+                <td><span class="badge amber">Разбор оригинала</span></td>
+                <td>
+                  <a class="ext-link" href="https://fabiensanglard.net/duke3d/build_engine_internals.php" target="_blank" rel="noopener noreferrer">Fabien Sanglard — Build Engine Internals</a><br>
+                  <a class="ext-link" href="https://fabiensanglard.net/duke3d/" target="_blank" rel="noopener noreferrer">Duke Nukem 3D Code Review</a><br>
+                  <a class="ext-link" href="https://github.com/fabiensanglard/chocolate_duke3D" target="_blank" rel="noopener noreferrer">GitHub: chocolate_duke3D</a>
+                </td>
+                <td>Детальная декомпозиция <code>engine.c</code>, разбор алгоритмов <code>bunches</code>, <code>umost/dmost</code>, <code>tsprite</code> и эталонный порт с Watcom C на чистый портативный ANSI C / SDL.</td>
+              </tr>
+              <tr data-cat="original">
+                <td><span class="badge amber">Документация автора</span></td>
+                <td>
+                  <a class="ext-link" href="https://advsys.net/ken/build.htm" target="_blank" rel="noopener noreferrer">Ken Silverman — Build Engine Page</a><br>
+                  <a class="ext-link" href="https://advsys.net/ken/" target="_blank" rel="noopener noreferrer">Ken Silverman Official (BUILD2, VOXLAP, POLY2VOX)</a>
+                </td>
+                <td>Первоисточник спецификаций <code>.GRP</code>/<code>.MAP</code>/<code>.ART</code>, алгоритмов <code>Polymost</code>, воксельных форматов <code>KVX</code>/<code>KV6</code> и открытого кода истинно 3D-портального движка BUILD2 с динамическими тенями.</td>
+              </tr>
+              <tr data-cat="fork">
+                <td><span class="badge cyan">Современный форк</span></td>
+                <td>
+                  <a class="ext-link" href="https://wiki.eduke32.com/wiki/True_Room_Over_Room_Mapping_Guide" target="_blank" rel="noopener noreferrer">EDuke32 Wiki — TROR (YAX) Guide</a><br>
+                  <a class="ext-link" href="https://wiki.eduke32.com/wiki/Level_editing" target="_blank" rel="noopener noreferrer">EDuke32 Level Editing Wiki</a>
+                </td>
+                <td>Архитектура многоэтажности <strong>TROR (True Room Over Room / YAX)</strong>, рендереры Polymost и Polymer, расширенный скриптинг CON и Lua, спецификации Mapster32.</td>
+              </tr>
+              <tr data-cat="fork">
+                <td><span class="badge cyan">Современный форк</span></td>
+                <td>
+                  <a class="ext-link" href="https://github.com/zdoom/raze" target="_blank" rel="noopener noreferrer">GitHub: ZDoom / Raze</a>
+                </td>
+                <td>Лучшая практика декаплинга (отделение фронтенда портальной геометрии от бэкенда GPU OpenGL/Vulkan), единая поддержка Build-игр (Duke3D, Blood, Shadow Warrior), фиксы точности углов и интерполяции.</td>
+              </tr>
+              <tr data-cat="tech">
+                <td><span class="badge green">Browser / WASM</span></td>
+                <td>
+                  <a class="ext-link" href="https://github.com/digitalcybersoft/eduke32-wasm" target="_blank" rel="noopener noreferrer">GitHub: DigitalCyberSoft / eduke32-wasm</a>
+                </td>
+                <td>Практический референс запуска C-движка Build в WebAssembly: IndexedDB для <code>DUKE3D.GRP</code>, Keyboard/Pointer Lock для FPS в браузере, бессерверный мультиплеер через WebRTC DataChannels + Nostr.</td>
+              </tr>
+              <tr data-cat="tech">
+                <td><span class="badge green">Воксели / Мешинг</span></td>
+                <td>
+                  <a class="ext-link" href="https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/" target="_blank" rel="noopener noreferrer">Mikola Lysenko — Greedy Meshing (0 FPS)</a>
+                </td>
+                <td>Алгоритм жадного объединения граней (<em>Greedy Meshing</em>) для конвертации воксельных моделей <code>KVX</code>/<code>KV6</code>/<code>.vox</code> в сверхбыстрые полигональные GPU-меши с сокращением треугольников в 5–15 раз.</td>
+              </tr>
+              <tr data-cat="tech">
+                <td><span class="badge green">WASM / Emscripten</span></td>
+                <td>
+                  <a class="ext-link" href="https://emscripten.org/docs/porting/emscripten-runtime-environment.html" target="_blank" rel="noopener noreferrer">Emscripten Runtime Environment Docs</a>
+                </td>
+                <td>Официальная документация по <code>emscripten_set_main_loop</code>, виртуальной файловой системе IDBFS, WebGL2 (GLES3), памяти WASM и многопоточности.</td>
+              </tr>
+              <tr data-cat="tech">
+                <td><span class="badge green">3D-Аудио на C</span></td>
+                <td>
+                  <a class="ext-link" href="https://github.com/mackron/miniaudio" target="_blank" rel="noopener noreferrer">GitHub: mackron / miniaudio</a>
+                </td>
+                <td>Однофайловая C-библиотека без зависимостей с нативной поддержкой Emscripten/WebAudio, 3D-позиционированием звука, графом эффектов и декодированием WAV/FLAC/MP3.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 3 -->
+      <section id="sec-3">
+        <div class="section-head">
+          <span class="sec-badge">03</span>
+          <h2>«Build-Next»: как выжать максимум из ретро-движка</h2>
+        </div>
+
+        <p>
+          Цель архитектуры <strong>Build-Next</strong> — сохранить дух, скорость маппинга и безумную интерактивность игр 1996–2002 годов (как в <em>Duke Nukem 3D</em> и современном <em>Ion Fury</em>), но полностью устранить ограничения DOS-эпохи за счёт чистого C11, современных GPU-паттернов и точной физики.
+        </p>
+
+        <!-- 3.1 -->
+        <h3 id="sec-3-1"><span class="sub-idx">3.1</span> Матрица улучшений (Оригинал vs Сообщество vs Build-Next)</h3>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:16%">Подсистема</th>
+                <th style="width:24%">Оригинальный Build (1996)</th>
+                <th style="width:25%">Форки (EDuke32 / Raze)</th>
+                <th class="col-highlight" style="width:35%">Наш Build-Next (C11 + WASM)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Вертикальная топология</strong></td>
+                <td>Строго 2.5D (один пол и потолок на (x, y)). Мосты только из плоских спрайтов.</td>
+                <td><strong>TROR (YAX)</strong> — сшитые многоэтажные секторы, видимые одновременно.</td>
+                <td class="col-highlight"><strong>Нативный TROR + Неевклидовы порталы:</strong> матрица трансформации на любой стене или полу — бесшовные телепорты, 3D-вода, многоэтажные здания, рекурсивные зеркала.</td>
+              </tr>
+              <tr>
+                <td><strong>Рендеринг и обзор</strong></td>
+                <td>Software 8-bit, Y-shearing (искажение вертикалей при взгляде вверх/вниз).</td>
+                <td><strong>Polymost</strong> (OpenGL, честный 3D-обзор) и <strong>Polymer</strong> (deferred light, но медленный CPU-поток).</td>
+                <td class="col-highlight"><strong>Dual-Backend Renderer:</strong><br>1) <strong>GPU Forward+ / WebGL2</strong> по схеме Raze (CPU-порталы + GPU-батчинг).<br>2) <strong>Authentic Software Mode</strong> на WASM SIMD128 (переключение на лету клавишей F5).</td>
+              </tr>
+              <tr>
+                <td><strong>Освещение и цвет</strong></td>
+                <td>32 уровня табличного затенения (<code>palookup</code>), плоский свет сектора.</td>
+                <td>Palette Emulation через GLSL LUT-шейдер (убирает «мыльное» линейное затемнение OpenGL).</td>
+                <td class="col-highlight"><strong>Гибридное освещение:</strong> PBR-материалы (Albedo, Normal, Roughness, Emissive) + Shadow Atlas + <strong>опциональный GLSL-шейдер квантования в 8-битную палитру с Bayer-дитерингом</strong>.</td>
+              </tr>
+              <tr>
+                <td><strong>3D-объекты и воксели</strong></td>
+                <td>2D-спрайты (или медленные софт-воксели <code>KVX</code> в Blood / Shadow Warrior).</td>
+                <td><code>vox2poly</code> — конвертация KVX/KV6 в полигональные меши на лету.</td>
+                <td class="col-highlight"><strong>Sprites + Voxels + Low-Poly MD3/glTF:</strong> загрузка KVX/KV6/MagicaVoxel <code>.vox</code>, автоматический <strong>Greedy Meshing</strong> + запечённый per-vertex Ambient Occlusion.</td>
+              </tr>
+              <tr>
+                <td><strong>Частота кадров и физика</strong></td>
+                <td>Логика привязана к 30 Гц (<code>TICRATE = 120</code>, 4 тика на шаг).</td>
+                <td>Линейная интерполяция позиций стен, секторов и спрайтов (<code>smoothratio</code>).</td>
+                <td class="col-highlight"><strong>Детерминированная логика 60 Гц (Fixed-Point)</strong> + субпиксельная интерполяция рендера до <strong>144–240 Гц</strong> (идеально плавный mouse-look и HUD).</td>
+              </tr>
+              <tr>
+                <td><strong>Точность координат</strong></td>
+                <td><code>int16_t</code> лимиты, 11-битные углы (<code>sintable[2048]</code>), баги клиппинга на стыках.</td>
+                <td>Расширение <code>sintable</code> (как в Blood/Raze), фиксы <code>clipmove</code>.</td>
+                <td class="col-highlight"><strong>32-битные индексы</strong>, фиксированная точка <code>16.16</code> для физики, <code>float32</code> на GPU, исправленный swept-circle/capsule <code>clipmove</code> с поддержкой TROR и наклонов.</td>
+              </tr>
+              <tr>
+                <td><strong>Звук и музыка</strong></td>
+                <td>8-битный PCM + MIDI (Apogee Sound System).</td>
+                <td>ZMusic (FluidSynth, OGG/FLAC, эмуляция OPL3).</td>
+                <td class="col-highlight"><strong>WebAudio Worklet + miniaudio в C:</strong> HRTF 3D-позиционирование, динамическая реверберация по объёму сектора (акустические порталы), OGG/Opus + MIDI/OPL3.</td>
+              </tr>
+              <tr>
+                <td><strong>Скриптинг и моддинг</strong></td>
+                <td>Байт-код CON + хардкодные Sector Effectors.</td>
+                <td>Расширенный EDuke32 CON + Lua (Lunatic).</td>
+                <td class="col-highlight"><strong>Двухуровневая система:</strong> классические SE-теги для быстрого маппинга + <strong>встраиваемый Lua / Wren / расширенный CON-VM</strong> с горячей перезагрузкой прямо в браузере.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 3.2 -->
+        <h3 id="sec-3-2"><span class="sub-idx">3.2</span> Ключевые технические приёмы «супер-движка» (Deep Dive)</h3>
+
+        <h4>А. Декаплинг портального обхода и GPU-рендера («Polymost 2.0»)</h4>
+        <p>
+          Главная причина тормозов в классическом <code>Polymer</code> (EDuke32) — тысячи мелких draw-call'ов на каждую стену и источник света на одном потоке CPU. В <strong>Build-Next</strong> используется трёхступенчатый конвейер:
+        </p>
+        <ol>
+          <li><strong>Этап Culling (CPU / C11):</strong> рекурсивный портальный обход от камеры по алгоритму <strong>Luebke–Georges (1995)</strong> с точными 2D-окнами отсечения (screen-space frustum planes). Это отсекает <strong>80–95% геометрии</strong> уровня до GPU и нативно поддерживает рекурсивные зеркала, мониторы камер и неевклидовы проходы.</li>
+          <li><strong>Триангуляция динамических секторов:</strong> невыпуклые секторы с «островами» (колоннами) триангулируются быстрым C-алгоритмом <strong>Earcut</strong> с кэшированием по флагу <code>sector.dirty</code>. Если сектор не менял форму в плоскости X/Y (а лишь двигался по Z как лифт или дверь), меш не перестраивается — на GPU обновляются только uniform-значения <code>z</code> и <code>heinum</code>.</li>
+          <li><strong>Упаковка в динамический VBO (Batching):</strong> все видимые стены, полы, потолки и спрайты одного атласа пакуются в единый кольцевой буфер вершин (<code>glBufferSubData</code>), сокращая число вызовов отрисовки с тысяч до <strong>10–30 draw calls на кадр</strong>.</li>
+        </ol>
+
+        <h4>Б. True Room-Over-Room (TROR) и неевклидовы порталы в структурах данных</h4>
+        <p>
+          Многоэтажность закладывается напрямую в расширенную структуру сектора (аналогично YAX в EDuke32):
+        </p>
+        <div class="code-wrap">
+          <div class="code-header">
+            <span class="code-lang"><span class="dots"><span></span><span></span><span></span></span><span>bn_sector_t — Поддержка TROR и неевклидовых порталов (C11)</span></span>
+            <button class="copy-btn" data-copy>Копировать</button>
+          </div>
+          <pre><code class="lang-c">typedef struct {
+    // ... классические поля sectortype (расширенные до int32_t индексов) ...
+    int32_t  ceiling_portal_sector; // >= 0: потолок является прозрачным порталом в верхний сектор
+    int32_t  floor_portal_sector;   // >= 0: пол является прозрачным порталом в нижний сектор
+    uint16_t portal_flags;          // TROR_MASKED, TROR_BLOCKING, TROR_WATER_SURFACE, TROR_SEAMLESS
+    float    portal_offset_x;       // Смещение X/Y/Z для неевклидовых телепорт-проходов
+    float    portal_offset_y;
+    float    portal_offset_z;
+    uint8_t  dirty_mesh;            // Флаг пересборки Earcut-триангуляции только при изменении X/Y
+} bn_sector_t;</code></pre>
+        </div>
+        <p>
+          При рендеринге пола с <code>floor_portal_sector &gt;= 0</code> движок вычисляет 2D-контур видимой части пола, маскирует его через <strong>Stencil Buffer</strong> (или точные clip-planes в фрагментном шейдере) и рекурсивно рисует нижний этаж. Прозрачная вода (когда игрок видит подводный мир сверху и поверхность снизу) работает «из коробки» без телепорт-костылей <code>SE 7</code>.
+        </p>
+
+        <h4>В. Аутентичный двухрежимный ретро-шейдер (GLSL ES 3.00)</h4>
+        <div class="cards-2">
+          <div class="card">
+            <div class="card-title" style="color:var(--accent)">Режим 1: Retro-Authentic (256-цветный LUT)</div>
+            <p>Обычное линейное затемнение OpenGL убивает эстетику 1996 года, делая тени серо-грязными. В нашем шейдере текстура хранится как <code>R8UI</code> (индексы 0..255), <code>palookup</code> — как 2D-текстура <code>256×32 (R8UI)</code>, а палитра — как <code>RGBA8 (256×1)</code>. Динамический свет и туман модифицируют скалярный <code>shade</code> с <strong>матрицей дитеринга Bayer 4×4</strong> перед lookup-выборкой: вы получаете динамические факелы и мягкие тени в честной палитре с hue-shifting!</p>
+          </div>
+          <div class="card">
+            <div class="card-title" style="color:var(--cyan)">Режим 2: Millenium-Enhanced (стиль ~2000–2004)</div>
+            <p>Полноцветный 32-битный рендер (True Color), поддержка текстур высокого разрешения, карт нормалей и шероховатости (Normal/Specular/Emissive), точечных и конусных источников света с Shadow Atlas, пост-обработки Bloom/SSAO и 3D-скайбоксов, но с опциональной пикселизацией (<code>GL_NEAREST</code>) и классическим ретро-туманом.</p>
+          </div>
+        </div>
+
+        <h4>Г. Высокопроизводительные воксели (<code>KVX</code> / <code>KV6</code> / MagicaVoxel <code>.vox</code>)</h4>
+        <p>Вместо медленного поколоночного софтверного рендера воксельных моделей (оружие на полу, аптечки, столбы, машины, переключатели):</p>
+        <ol>
+          <li>При загрузке C-конвертер выполняет <strong>Surface Culling</strong>, отбрасывая все невидимые внутренние воксели.</li>
+          <li>Применяется <strong>Greedy Meshing</strong> — смежные грани одного цвета объединяются в минимальное число прямоугольников (сокращение числа треугольников в <strong>5–15 раз</strong>).</li>
+          <li>Для каждой вершины запекается локальный <strong>Ambient Occlusion</strong> по 8 соседним вокселям в линейном цветовом пространстве — воксели выглядят объёмно и «тактильно» в стиле <em>Ion Fury</em> / <em>Teardown</em>.</li>
+        </ol>
+      </section>
+
+      <!-- SECTION 4 -->
+      <section id="sec-4">
+        <div class="section-head">
+          <span class="sec-badge">04</span>
+          <h2>Архитектура запуска C-движка в браузере (Emscripten + WASM)</h2>
+        </div>
+
+        <p>
+          Чтобы писать код <strong>максимально близко к оригинальному C</strong> (<code>engine.c</code>, <code>game.c</code>, <code>build.h</code>), но запускать его в любом современном браузере на 60–144 FPS без игровой логики на JavaScript, используется связка <strong>C11 + Emscripten (WebAssembly)</strong>.
+        </p>
+
+        <!-- 4.1 -->
+        <h3 id="sec-4-1"><span class="sub-idx">4.1</span> Схема слоёв выполнения</h3>
+
+        <div class="arch-diagram">
+          <div class="arch-layer browser">
+            <div class="arch-label">
+              <span style="color:var(--cyan)">Браузер (Host Environment)</span>
+              <span class="badge cyan">Zero Game Logic in JS</span>
+            </div>
+            <div class="arch-chips">
+              <span class="arch-chip">HTML5 Canvas (WebGL2 / WebGPU)</span>
+              <span class="arch-chip">Pointer Lock &amp; Keyboard Lock API</span>
+              <span class="arch-chip">WebAudio Worklet</span>
+              <span class="arch-chip">IndexedDB (Saves / Custom .MAP &amp; .GRP)</span>
+              <span class="arch-chip">WebRTC DataChannel</span>
+            </div>
+          </div>
+
+          <div class="arch-bridge">▲ ▼ &nbsp; Emscripten JS Glue (минимальный мост системных вызовов) &nbsp; ▲ ▼</div>
+
+          <div class="arch-layer wasm">
+            <div class="arch-label">
+              <span style="color:var(--accent)">WebAssembly Module (<code>build_next.wasm</code>)</span>
+              <span class="badge amber">Pure C11 · -O3 -msimd128 -flto</span>
+            </div>
+
+            <div class="arch-columns">
+              <div class="arch-box">
+                <div class="arch-box-title">PLATFORM ABSTRACTION</div>
+                <ul>
+                  <li>SDL2 / Emscripten API</li>
+                  <li>emscripten_set_main_loop</li>
+                  <li>GLES3 → WebGL2 backend</li>
+                  <li>IDBFS (виртуальная ФС)</li>
+                  <li>miniaudio / WebAudio</li>
+                </ul>
+              </div>
+              <div class="arch-box">
+                <div class="arch-box-title">ENGINE CORE (C11)</div>
+                <ul>
+                  <li>world.c (Sectors / TROR)</li>
+                  <li>portal.c (Luebke-Georges)</li>
+                  <li>render_gl.c &amp; render_sw.c</li>
+                  <li>physics.c (clipmove/hitscan)</li>
+                  <li>voxel.c (KVX → Greedy Mesh)</li>
+                </ul>
+              </div>
+              <div class="arch-box">
+                <div class="arch-box-title">GAME MODULE (C11)</div>
+                <ul>
+                  <li>actors.c &amp; player.c</li>
+                  <li>sector_fx.c (SE 0..50)</li>
+                  <li>script_vm.c (CON / Lua)</li>
+                  <li>mapster_web.c (2D/3D editor)</li>
+                  <li>net_rollback.c (WebRTC)</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4.2 -->
+        <h3 id="sec-4-2"><span class="sub-idx">4.2</span> Критические особенности портирования C-движка под браузер</h3>
+
+        <div class="cards-2">
+          <div class="card">
+            <div class="card-title">1. Инверсия главного цикла (<code>main loop</code>)</div>
+            <p>В браузере нельзя блокировать поток бесконечным <code>while (!quit)</code>. Выносим шаг кадра в <code>void frame_tick(void)</code> и регистрируем через <code>emscripten_set_main_loop(frame_tick, 0, 1)</code> (на базе <code>requestAnimationFrame</code>). Внутри — классический <strong>Fix Your Timestep</strong>: фиксированные 60 Гц для симуляции + расчёт <code>alpha = accumulator / FIXED_DT</code> для плавной интерполяции рендера.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">2. Ввод для FPS (Pointer Lock &amp; Keyboard Lock)</div>
+            <p>Захват мыши включается через <code>SDL_SetRelativeMouseMode(SDL_TRUE)</code> строго внутри пользовательского клика по Canvas с обработкой сырых дельт <code>movementX/Y</code>. В полноэкранном режиме добавляем <strong>Keyboard Lock API</strong>, чтобы комбинация <code>Ctrl + W</code> (присесть + идти вперёд) не закрывала вкладку браузера!</p>
+          </div>
+          <div class="card">
+            <div class="card-title">3. Виртуальная ФС и Drag-and-Drop ресурсов</div>
+            <p>Базовые ассеты подгружаются через <code>--preload-file</code> или асинхронно через <code>emscripten_async_wget</code> с прогресс-баром. Сохранения, конфиги и пользовательские <code>.MAP</code>/<code>.GRP</code> монтируются в <strong>IDBFS (IndexedDB)</strong> — игрок может просто перетащить свою карту или <code>DUKE3D.GRP</code> прямо в окно браузера.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">4. Arena Allocators и WASM SIMD128</div>
+            <p>Статические арены памяти и пулы вместо частых <code>malloc/free</code> идеально ложатся на линейную память WebAssembly (<strong>0 пауз Garbage Collector</strong>). Флаг <code>-msimd128</code> ускоряет софтверный рендер (4 пикселя за такт), матричную математику и физику в 2–4 раза.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">5. Бессерверный мультиплеер (WebRTC + Rollback)</div>
+            <p>Поскольку физика на фиксированной точке детерминирована, а весь стейт уровня Build весит всего пару мегабайт, поверх <strong>WebRTC DataChannel</strong> (<code>ordered: false, maxRetransmits: 0</code>) реализуется <strong>Rollback Netcode (GGPO)</strong> или host-authoritative streaming (как в <code>eduke32-wasm</code>) без выделенных игровых серверов.</p>
+          </div>
+          <div class="card">
+            <div class="card-title">6. Многопоточность (COOP / COEP + pthreads)</div>
+            <p>При раздаче страницы с HTTP-заголовками <code>Cross-Origin-Opener-Policy: same-origin</code> и <code>Cross-Origin-Embedder-Policy: require-corp</code> активируется <code>SharedArrayBuffer</code> — можно вынести аудио-микшер, стриминг текстур и расчёт лайтмап в отдельные Web Workers через стандартные <code>pthreads</code>.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 5 -->
+      <section id="sec-5">
+        <div class="section-head">
+          <span class="sec-badge">05</span>
+          <h2>Структура исходного кода проекта и сборка</h2>
+        </div>
+
+        <p>
+          Чтобы избавиться от главной проблемы оригинального Duke3D (монолитных файлов по 10 000+ строк <code>engine.c</code> и <code>game.c</code>), сохраняем узнаваемые имена и философию C-API, но декомпозируем репозиторий на чистые модули с единым <code>CMakeLists.txt</code> для мгновенной отладки в Native (GDB/LLDB) и продакшн-сборки в WebAssembly:
+        </p>
+
+        <div class="code-wrap">
+          <div class="code-header">
+            <span class="code-lang"><span class="dots"><span></span><span></span><span></span></span><span>Blueprint репозитория — build-next/</span></span>
+            <button class="copy-btn" data-copy>Копировать</button>
+          </div>
+          <pre><code>build-next/
+├── CMakeLists.txt              # Единая сборка: Native (Win/Linux/Mac) + Emscripten (WASM)
+├── src/
+│   ├── core/
+│   │   ├── bn_types.h          # Базовые типы, fixed-point 16.16, sintable[8192]
+│   │   ├── bn_math.c           # Векторы, матрицы, пересечения, ray-polygon inside()
+│   │   ├── bn_memory.c         # Арена-аллокатор, кэш ресурсов
+│   │   └── bn_vfs.c            # Загрузчик .GRP, .ZIP/PK3, .ART, PALETTE.DAT
+│   ├── engine/
+│   │   ├── build.h             # Публичные структуры bn_sector_t, bn_wall_t, bn_sprite_t
+│   │   ├── world.c             # Загрузка .MAP (v7/v8/TROR), списки спрайтов (head/next)
+│   │   ├── portal.c            # Портальный обход (Luebke-Georges + TROR + зеркала)
+│   │   ├── physics.c           # clipmove(), pushmove(), getzrange(), hitscan(), cansee()
+│   │   ├── voxel.c             # Парсер KVX/KV6/.vox + Greedy Mesher + AO
+│   │   ├── render_gl.c         # WebGL2 / OpenGL ES 3.0 батч-рендерер + динамический свет
+│   │   ├── render_sw.c         # Классический 8-битный софт-рендерер (bunches + umost/dmost)
+│   │   └── shaders/            # GLSL ES 3.00: retro_pal.frag, pbr_lit.frag, shadow.vert
+│   ├── audio/
+│   │   └── sound.c             # 3D-звук (miniaudio), реверберация секторов, OGG/MIDI
+│   ├── game/
+│   │   ├── game.c              # Главный цикл тиков (60 Гц), интерполяция (smoothratio)
+│   │   ├── player.c            # Управление, физика прыжка/приседания/джетпака/плавания
+│   │   ├── actors.c            # ИИ, навигация по порталам, проджектайлы, гибы/декали
+│   │   ├── sector_fx.c         # Реализация всех классических Sector Effectors (SE 0..50)
+│   │   ├── script_vm.c         # Компилятор и VM скриптов (CON-подобный язык или Lua)
+│   │   └── hud.c               # Оружие в руках (sway/bob), ретро-HUD, меню
+│   ├── editor/
+│   │   └── mapster_web.c       # Встроенный 2D/3D редактор карт прямо в браузере (Enter 2D↔3D!)
+│   └── platform/
+│       ├── plat_sdl.c          # Общий слой SDL2 + OpenGL/GLES3
+│       └── plat_wasm.c         # Emscripten main loop, Pointer Lock, IDBFS, WebRTC bridge
+└── web/
+    ├── index.html              # Минималистичная обёртка с Canvas, загрузкой и Drag&amp;Drop карт
+    └── shell.js                # Инициализация WASM-модуля и WebRTC-сигналинга</code></pre>
+        </div>
+
+        <h4>Базовая команда компиляции в WebAssembly (Emscripten)</h4>
+        <div class="code-wrap">
+          <div class="code-header">
+            <span class="code-lang"><span class="dots"><span></span><span></span><span></span></span><span>bash — Сборка build_next.wasm + WebGL2 + SIMD128 + IDBFS</span></span>
+            <button class="copy-btn" data-copy>Копировать</button>
+          </div>
+          <pre><code class="lang-bash">emcc src/core/*.c src/engine/*.c src/audio/*.c src/game/*.c src/platform/plat_sdl.c src/platform/plat_wasm.c \
+  -O3 -flto -msimd128 \
+  -s USE_SDL=2 \
+  -s FULL_ES3=1 -s MIN_WEBGL_VERSION=2 -s MAX_WEBGL_VERSION=2 \
+  -s ALLOW_MEMORY_GROWTH=1 -s INITIAL_MEMORY=67108864 \
+  -s FORCE_FILESYSTEM=1 -lidbfs.js \
+  --preload-file assets@/assets \
+  -o web/build_next.html</code></pre>
+        </div>
+      </section>
+
+      <!-- SECTION 6 -->
+      <section id="sec-6">
+        <div class="section-head">
+          <span class="sec-badge">06</span>
+          <h2>Дорожная карта разработки (Интерактивный план на 16 недель)</h2>
+        </div>
+
+        <p>
+          Отмечайте выполненные задачи — прогресс автоматически сохраняется локально в вашем браузере (<code>localStorage</code>).
+        </p>
+
+        <div class="roadmap-progress">
+          <div>
+            <strong>Прогресс реализации Build-Next</strong>
+            <div style="font-size:0.8rem; color:var(--text-muted)">Интерактивный чеклист этапов 1–5</div>
+          </div>
+          <div class="progress-bar-outer">
+            <div class="progress-bar-inner" id="progressBar"></div>
+          </div>
+          <div class="progress-text" id="progressText">0 / 18 (0%)</div>
+          <button class="btn-tool" id="resetRoadmap" style="flex:0 0 auto; padding:6px 12px;">Сбросить</button>
+        </div>
+
+        <!-- Phase 1 -->
+        <div class="phase-card">
+          <div class="phase-header">
+            <span class="phase-title">Этап 1: Каркас C11 + WASM + Минимальный 2.5D-мир</span>
+            <span class="phase-weeks">Недели 1–2</span>
+          </div>
+          <ul class="task-list">
+            <li class="task-item"><input type="checkbox" data-task="p1-1"><span>Настроить единый <code>CMakeLists.txt</code> для одновременной сборки под Native (быстрая отладка в GDB/LLDB) и Emscripten (WASM).</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p1-2"><span>Реализовать <code>build.h</code>, математику фиксированной точки <code>16.16</code>, <code>sintable</code>, <code>updatesector()</code> и <code>inside()</code>.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p1-3"><span>Написать базовый загрузчик тестовой карты (3–5 комнат с порталами и наклонным полом).</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p1-4"><span>Поднять WebGL2 (GLES3) рендерер: отрисовка стен, Earcut-триангуляция полов/потолков, свободный 3D-обзор с Pointer Lock.</span></li>
+          </ul>
+        </div>
+
+        <!-- Phase 2 -->
+        <div class="phase-card">
+          <div class="phase-header">
+            <span class="phase-title">Этап 2: Портальный Culling, Физика и Спрайты</span>
+            <span class="phase-weeks">Недели 3–5</span>
+          </div>
+          <ul class="task-list">
+            <li class="task-item"><input type="checkbox" data-task="p2-1"><span>Внедрить рекурсивный портальный обход (Luebke–Georges) с отсечением по 2D-окнам порталов и поддержкой зеркал.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p2-2"><span>Реализовать <code>clipmove()</code>, <code>pushmove()</code>, <code>getzrange()</code>, <code>hitscan()</code>, <code>cansee()</code> — полноценное движение игрока, прыжки, приседание, ступеньки и наклонные рампы.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p2-3"><span>Добавить двусвязные списки спрайтов, рендеринг billboard / wall-aligned / floor-aligned спрайтов с 8 ракурсами поворота.</span></li>
+          </ul>
+        </div>
+
+        <!-- Phase 3 -->
+        <div class="phase-card">
+          <div class="phase-header">
+            <span class="phase-title">Этап 3: Магия Build — Интерактивность и TROR</span>
+            <span class="phase-weeks">Недели 6–8</span>
+          </div>
+          <ul class="task-list">
+            <li class="task-item"><input type="checkbox" data-task="p3-1"><span>Реализовать систему <strong>Sector Effectors</strong>: раздвижные и вращающиеся двери, лифты, движущиеся поезда/платформы, землетрясения, взрываемые стены, мигающий свет.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p3-2"><span>Добавить поддержку <strong>TROR</strong> (порталы пол/потолок через Stencil Buffer) для многоэтажных зданий и прозрачной воды.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p3-3"><span>Внедрить интерполяцию 60 Гц → 144+ Гц (<code>smoothratio</code>) для идеально плавного движения дверей, врагов и камеры.</span></li>
+          </ul>
+        </div>
+
+        <!-- Phase 4 -->
+        <div class="phase-card">
+          <div class="phase-header">
+            <span class="phase-title">Этап 4: «Супернавороченная» графика и Воксели</span>
+            <span class="phase-weeks">Недели 9–11</span>
+          </div>
+          <ul class="task-list">
+            <li class="task-item"><input type="checkbox" data-task="p4-1"><span>Написать GLSL-шейдер <strong>Palette Emulation</strong> (256-цветные таблицы <code>palookup</code> + Bayer 4×4 dithering).</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p4-2"><span>Реализовать переключатель на <strong>True-Color PBR + Dynamic Lights + Shadow Atlas</strong> (эстетика ~2000–2004).</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p4-3"><span>Подключить парсер <code>.KVX</code>/<code>.KV6</code>/<code>.vox</code> с <strong>Greedy Meshing</strong> и запечённым per-vertex Ambient Occlusion.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p4-4"><span>Опционально: добавить классический софтверный бэкенд <code>render_sw.c</code> (с <code>bunches</code> и <code>umost</code>/<code>dmost</code>) на WASM SIMD128 с переключением на лету клавишей F5.</span></li>
+          </ul>
+        </div>
+
+        <!-- Phase 5 -->
+        <div class="phase-card">
+          <div class="phase-header">
+            <span class="phase-title">Этап 5: Геймплей, Скрипты, Звук и Редактор в браузере</span>
+            <span class="phase-weeks">Недели 12–16</span>
+          </div>
+          <ul class="task-list">
+            <li class="task-item"><input type="checkbox" data-task="p5-1"><span>Подключить скриптовый движок (CON-байткод или Lua) для оружия, врагов и триггеров с горячей перезагрузкой.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p5-2"><span>Добавить 3D-аудио через <code>miniaudio</code> / WebAudio с акустической реверберацией секторов и поддержкой OGG/MIDI.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p5-3"><span>Собрать встроенный <strong>2D/3D редактор карт</strong> (по принципу <code>BUILD.EXE</code> / <code>Mapster32</code>, мгновенный переход 2D↔3D по клавише Enter) с сохранением в IndexedDB и экспортом <code>.map</code>.</span></li>
+            <li class="task-item"><input type="checkbox" data-task="p5-4"><span>Добавить загрузчик оригинальных <code>DUKE3D.GRP</code> / <code>.MAP</code> (v7) для тестирования совместимости на классических уровнях (например, <em>E1L1: Hollywood Holocaust</em>).</span></li>
+          </ul>
+        </div>
+
+        <div class="callout green">
+          <div class="callout-title">Готово к старту разработки</div>
+          Этот документ является самодостаточным техническим заданием. Рекомендуемый первый практический шаг — создать базовый репозиторий <code>build-next/</code> с <code>CMakeLists.txt</code>, реализовать <code>build.h</code> и поднять тестовую сцену из 3–5 портальных секторов в WebGL2 через Emscripten.
+        </div>
+      </section>
+
+      <footer class="doc-footer">
+        <div><strong>Build-Next Technical Specification</strong> · C11 + WebAssembly + WebGL2</div>
+        <div>Автономный HTML5-документ · Поддерживает офлайн-просмотр и печать в PDF</div>
+      </footer>
+    </div>
+  </main>
+</div>
+
+<script>
+  // 1. Lightweight C / Bash syntax highlighting
+  (function highlightCode() {
+    document.querySelectorAll('pre code.lang-c').forEach(el => {
+      let src = el.textContent
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      // Extract comments first to avoid highlighting inside comments
+      const comments = [];
+      src = src.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g, m => {
+        comments.push(m);
+        return `@@COM${comments.length - 1}@@`;
+      });
+      src = src
+        .replace(/^(#\w+)/gm, '<span class="tok-pp">$1</span>')
+        .replace(/\b(typedef|struct|return|if|else|for|while|void|const|static|inline)\b/g, '<span class="tok-kw">$1</span>')
+        .replace(/\b(int8_t|uint8_t|int16_t|uint16_t|int32_t|uint32_t|float|double|sectortype|walltype|spritetype|bn_sector_t)\b/g, '<span class="tok-ty">$1</span>')
+        .replace(/\b(\d+)\b/g, '<span class="tok-num">$1</span>');
+      src = src.replace(/@@COM(\d+)@@/g, (_, i) => `<span class="tok-com">${comments[i]}</span>`);
+      el.innerHTML = src;
+    });
+
+    document.querySelectorAll('pre code.lang-bash').forEach(el => {
+      let src = el.textContent
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      src = src
+        .replace(/\b(emcc)\b/g, '<span class="tok-kw">$1</span>')
+        .replace(/(\s)(--?[\w-]+)/g, '$1<span class="tok-ty">$2</span>')
+        .replace(/(=)(\d+)/g, '$1<span class="tok-num">$2</span>');
+      el.innerHTML = src;
+    });
+  })();
+
+  // 2. Copy-to-clipboard buttons
+  document.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const code = btn.closest('.code-wrap').querySelector('pre code').innerText;
+      navigator.clipboard.writeText(code).then(() => {
+        const orig = btn.textContent;
+        btn.textContent = '✓ Скопировано';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('copied');
+        }, 1800);
+      });
+    });
+  });
+
+  // 3. Theme toggle with persistence
+  const htmlEl = document.documentElement;
+  const savedTheme = localStorage.getItem('bn-spec-theme');
+  if (savedTheme) htmlEl.setAttribute('data-theme', savedTheme);
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    const next = htmlEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    htmlEl.setAttribute('data-theme', next);
+    localStorage.setItem('bn-spec-theme', next);
+  });
+
+  // 4. Mobile sidebar toggle
+  const sidebar = document.getElementById('sidebar');
+  document.getElementById('menuToggle').addEventListener('click', () => {
+    sidebar.classList.toggle('open');
+  });
+  document.querySelectorAll('.nav-link').forEach(link => {
+    link.addEventListener('click', () => sidebar.classList.remove('open'));
+  });
+
+  // 5. Active TOC highlighting on scroll
+  const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+  const targets = navLinks.map(l => document.querySelector(l.getAttribute('href'))).filter(Boolean);
+  const observer = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        const id = '#' + entry.target.id;
+        navLinks.forEach(l => l.classList.toggle('active', l.getAttribute('href') === id));
+      }
+    });
+  }, { rootMargin: '-15% 0px -70% 0px' });
+  targets.forEach(t => observer.observe(t));
+
+  // 6. Reference table category filter
+  const filterBtns = document.querySelectorAll('#refFilterBar .filter-pill');
+  const refRows = document.querySelectorAll('#refsTable tbody tr');
+  filterBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      filterBtns.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const f = btn.dataset.filter;
+      refRows.forEach(row => {
+        row.style.display = (f === 'all' || row.dataset.cat === f) ? '' : 'none';
+      });
+    });
+  });
+
+  // 7. Interactive Roadmap checklist with localStorage persistence
+  const STORAGE_KEY = 'bn-roadmap-tasks-v1';
+  const checkboxes = Array.from(document.querySelectorAll('input[data-task]'));
+  const progressBar = document.getElementById('progressBar');
+  const progressText = document.getElementById('progressText');
+
+  function loadTasks() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch (e) {}
+    checkboxes.forEach(cb => {
+      cb.checked = !!saved[cb.dataset.task];
+      cb.closest('.task-item').classList.toggle('done', cb.checked);
+    });
+    updateProgress();
+  }
+
+  function saveTasks() {
+    const state = {};
+    checkboxes.forEach(cb => { state[cb.dataset.task] = cb.checked; });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }
+
+  function updateProgress() {
+    const done = checkboxes.filter(cb => cb.checked).length;
+    const total = checkboxes.length;
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    progressBar.style.width = pct + '%';
+    progressText.textContent = `${done} / ${total} (${pct}%)`;
+  }
+
+  checkboxes.forEach(cb => {
+    cb.addEventListener('change', () => {
+      cb.closest('.task-item').classList.toggle('done', cb.checked);
+      saveTasks();
+      updateProgress();
+    });
+    // Allow clicking anywhere on the list row
+    cb.closest('.task-item').addEventListener('click', e => {
+      if (e.target !== cb) {
+        cb.checked = !cb.checked;
+        cb.dispatchEvent(new Event('change'));
+      }
+    });
+  });
+
+  document.getElementById('resetRoadmap').addEventListener('click', () => {
+    checkboxes.forEach(cb => {
+      cb.checked = false;
+      cb.closest('.task-item').classList.remove('done');
+    });
+    saveTasks();
+    updateProgress();
+  });
+
+  loadTasks();
+</script>
+</body>
+</html>
