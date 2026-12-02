@@ -1,0 +1,356 @@
+name: Build Windows 7 x64 (.exe)
+
+# Ручной запуск: вкладка Actions -> "Build Windows 7 x64 (.exe)" -> "Run workflow".
+# Результат: артефакт eduke32-win7-x64-<commit> (zip) с eduke32.exe и mapster32.exe.
+#
+# Почему не MSYS2 (как в прежнем workflow):
+#   MSYS2 с 2023 года не поддерживает Windows 7, его готовые пакеты собраны под
+#   Windows 10 (_WIN32_WINNT=0x0A00). Флаг -D_WIN32_WINNT=0x0601 влияет только на
+#   код, который компилируется в самом workflow, но не на готовые DLL из MSYS2
+#   (libwinpthread-1.dll, libstdc++-6.dll, OpenSSL, libcurl и десяток её
+#   зависимостей). Они импортируют функции Windows 8/10 (например
+#   GetSystemTimePreciseAsFileTime), и Windows 7 отказывается запускать exe:
+#   "Точка входа в процедуру ... не найдена в библиотеке KERNEL32.dll".
+#   Режим "static" из прежнего workflow (NETNATIVE=0) этот форк вообще не собирает.
+#
+# Что делает этот workflow:
+#   * кросс-компиляция на Ubuntu 24.04 штатным MinGW-w64 (GCC 13, mingw-w64 v11,
+#     рантайм msvcrt.dll, который есть в любой Windows 7);
+#   * OpenSSL, libcurl, miniupnpc, libsecp256k1 и libdatachannel собираются из
+#     исходников с _WIN32_WINNT=0x0601 (Windows 7) как статические библиотеки;
+#   * игра линкуется полностью статически: один .exe, никаких DLL рядом;
+#   * последний шаг проверяет PE-заголовок и таблицу импорта и роняет сборку,
+#     если exe требует DLL или функции, которых нет в Windows 7 SP1.
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_shareware:
+        description: 'Положить shareware DUKE3D.GRP рядом с .exe (игра запускается сразу)'
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  win7-x64:
+    name: Windows 7 x64 (static .exe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      HOST: x86_64-w64-mingw32
+      WIN7_DEFS: '-D_WIN32_WINNT=0x0601 -DWINVER=0x0601'
+      DEPS: ${{ github.workspace }}/win7-deps
+      # Видны только .pc-файлы собранных под Windows библиотек, а не системные
+      # библиотеки Ubuntu-раннера (там стоят libssl-dev, libcurl-dev и т.п.).
+      PKG_CONFIG_LIBDIR: ${{ github.workspace }}/win7-deps/lib/pkgconfig
+      PKG_CONFIG_PATH: ''
+      OPENSSL_TAG: openssl-3.5.10        # LTS-ветка 3.5
+      CURL_TAG: curl-8_23_0
+      MINIUPNPC_TAG: miniupnpc_2_3_5
+      SECP256K1_TAG: v0.8.0
+      LIBDATACHANNEL_TAG: v0.24.9
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install MinGW-w64 cross toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mingw-w64 gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+            binutils-mingw-w64-x86-64 nasm cmake ninja-build pkg-config make perl git python3
+          # Модель потоков posix (winpthreads) нужна для std::thread/std::mutex
+          # в libdatachannel; win32-вариант компилятора их не даёт.
+          sudo update-alternatives --set "${HOST}-gcc" "/usr/bin/${HOST}-gcc-posix"
+          sudo update-alternatives --set "${HOST}-g++" "/usr/bin/${HOST}-g++-posix"
+          "${HOST}-g++" --version | head -n1
+
+      - name: Restore cached Windows 7 dependencies
+        id: deps-cache
+        uses: actions/cache@v5
+        with:
+          path: win7-deps
+          key: win7-x64-deps-${{ env.OPENSSL_TAG }}-${{ env.CURL_TAG }}-${{ env.MINIUPNPC_TAG }}-${{ env.SECP256K1_TAG }}-${{ env.LIBDATACHANNEL_TAG }}-${{ hashFiles('.github/workflows/build-windows7.yml') }}
+
+      - name: Build dependencies for Windows 7 (static)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/win7-src"
+          TOOLCHAIN="$RUNNER_TEMP/mingw-w64-x86_64.cmake"
+          JOBS="$(nproc)"
+          rm -rf "$DEPS" "$SRC"
+          mkdir -p "$DEPS" "$SRC"
+
+          cat > "$TOOLCHAIN" <<EOF
+          set(CMAKE_SYSTEM_NAME Windows)
+          set(CMAKE_SYSTEM_PROCESSOR x86_64)
+          set(CMAKE_C_COMPILER   ${HOST}-gcc)
+          set(CMAKE_CXX_COMPILER ${HOST}-g++)
+          set(CMAKE_RC_COMPILER  ${HOST}-windres)
+          set(CMAKE_FIND_ROOT_PATH "${DEPS}" /usr/${HOST})
+          set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+          set(CMAKE_C_FLAGS_INIT   "${WIN7_DEFS}")
+          set(CMAKE_CXX_FLAGS_INIT "${WIN7_DEFS}")
+          EOF
+
+          CMAKE_ARGS=(
+            -G Ninja
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN"
+            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_INSTALL_PREFIX="$DEPS"
+            -DCMAKE_INSTALL_LIBDIR=lib
+            -DCMAKE_PREFIX_PATH="$DEPS"
+            -DBUILD_SHARED_LIBS=OFF
+            -DOPENSSL_ROOT_DIR="$DEPS"
+            -DOPENSSL_USE_STATIC_LIBS=ON
+          )
+
+          echo "::group::OpenSSL ($OPENSSL_TAG)"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$OPENSSL_TAG" https://github.com/openssl/openssl "$SRC/openssl"
+          (
+            cd "$SRC/openssl"
+            # OSSL_WINCTX: иначе в exe зашивается путь к openssl.cnf со сборочной
+            # машины (на Windows это \home\runner\..., куда любой пользователь
+            # может подложить свой конфиг). С OSSL_WINCTX пути читаются из
+            # HKLM\SOFTWARE\OpenSSL-3.5-eduke32 (писать туда может только
+            # администратор); если ключа нет, конфиг просто не загружается.
+            ./Configure mingw64 --cross-compile-prefix="${HOST}-" \
+              --prefix="$DEPS" --libdir=lib \
+              no-shared no-engine no-tests no-docs \
+              -DOSSL_WINCTX=eduke32 $WIN7_DEFS
+            make -j"$JOBS" build_libs
+            make install_dev
+          )
+          echo "::endgroup::"
+
+          echo "::group::libcurl ($CURL_TAG)"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$CURL_TAG" https://github.com/curl/curl "$SRC/curl"
+          cmake -S "$SRC/curl" -B "$SRC/curl/build" "${CMAKE_ARGS[@]}" \
+            -DCURL_TARGET_WINDOWS_VERSION=0x0601 \
+            -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+            -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF \
+            -DCURL_USE_OPENSSL=ON -DCURL_USE_SCHANNEL=OFF -DCURL_CA_NATIVE=ON \
+            -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF \
+            -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF -DUSE_WIN32_IDN=OFF \
+            -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBSSH=OFF \
+            -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON
+          cmake --build "$SRC/curl/build" -j"$JOBS"
+          cmake --install "$SRC/curl/build"
+          echo "::endgroup::"
+
+          echo "::group::miniupnpc ($MINIUPNPC_TAG)"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$MINIUPNPC_TAG" https://github.com/miniupnp/miniupnp "$SRC/miniupnp"
+          cmake -S "$SRC/miniupnp/miniupnpc" -B "$SRC/miniupnp/build" "${CMAKE_ARGS[@]}" \
+            -DMINIUPNPC_TARGET_WINDOWS_VERSION=0x0601 \
+            -DUPNPC_BUILD_STATIC=ON -DUPNPC_BUILD_SHARED=OFF \
+            -DUPNPC_BUILD_TESTS=OFF -DUPNPC_BUILD_SAMPLE=OFF
+          cmake --build "$SRC/miniupnp/build" -j"$JOBS"
+          cmake --install "$SRC/miniupnp/build"
+          echo "::endgroup::"
+
+          echo "::group::libsecp256k1 ($SECP256K1_TAG)"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$SECP256K1_TAG" https://github.com/bitcoin-core/secp256k1 "$SRC/secp256k1"
+          cmake -S "$SRC/secp256k1" -B "$SRC/secp256k1/build" "${CMAKE_ARGS[@]}" \
+            -DSECP256K1_ENABLE_MODULE_SCHNORRSIG=ON -DSECP256K1_ENABLE_MODULE_EXTRAKEYS=ON \
+            -DSECP256K1_BUILD_TESTS=OFF -DSECP256K1_BUILD_BENCHMARK=OFF \
+            -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF -DSECP256K1_BUILD_CTIME_TESTS=OFF \
+            -DSECP256K1_BUILD_EXAMPLES=OFF
+          cmake --build "$SRC/secp256k1/build" -j"$JOBS"
+          cmake --install "$SRC/secp256k1/build"
+          echo "::endgroup::"
+
+          echo "::group::libdatachannel ($LIBDATACHANNEL_TAG)"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$LIBDATACHANNEL_TAG" \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/paullouisageneau/libdatachannel "$SRC/libdatachannel"
+          cmake -S "$SRC/libdatachannel" -B "$SRC/libdatachannel/build" "${CMAKE_ARGS[@]}" \
+            -DNO_EXAMPLES=ON -DNO_TESTS=ON -DNO_MEDIA=ON \
+            -DUSE_GNUTLS=OFF -DUSE_MBEDTLS=OFF -DUSE_NICE=OFF
+          cmake --build "$SRC/libdatachannel/build" -j"$JOBS"
+          cmake --install "$SRC/libdatachannel/build"
+          echo "::endgroup::"
+
+          echo "::group::Adapt static libraries for the game Makefile"
+          cd "$DEPS/lib"
+          # Makefile линкует только -ldatachannel: вкладываем в этот архив
+          # libjuice (ICE) и usrsctp (SCTP), которые libdatachannel собрал рядом.
+          printf '%s\n' 'create libdatachannel-all.a' 'addlib libdatachannel.a' \
+            'addlib libjuice.a' 'addlib libusrsctp.a' 'save' 'end' | "${HOST}-ar" -M
+          mv -f libdatachannel-all.a libdatachannel.a
+          "${HOST}-ranlib" libdatachannel.a
+          # Статическому miniupnpc нужен MINIUPNP_STATICLIB и системные библиотеки,
+          # а его .pc-файл их не указывает. Сюда же добавляем системные
+          # библиотеки, нужные libdatachannel/libjuice/usrsctp.
+          sed -i 's|^Cflags:.*|& -DMINIUPNP_STATICLIB|' pkgconfig/miniupnpc.pc
+          echo 'Libs.private: -liphlpapi -lbcrypt -lcrypt32 -lws2_32' >> pkgconfig/miniupnpc.pc
+          ls -la "$DEPS/lib" "$DEPS/lib/pkgconfig"
+          pkg-config --static --cflags --libs libsecp256k1 miniupnpc libcrypto libcurl
+          echo "::endgroup::"
+
+      - name: Build eduke32.exe / mapster32.exe
+        run: |
+          set -euo pipefail
+          # Common.mak сам ставит в PE-заголовок subsystem/OS version 6.1 (Windows 7).
+          # CUSTOMOPT дописывается к флагам Makefile, а не заменяет их.
+          # LDFLAGS=-static: libstdc++, libgcc и winpthreads попадают внутрь exe.
+          make PLATFORM=WINDOWS CROSS="${HOST}-" \
+            PKG_CONFIG="pkg-config --static" \
+            NETDUKE32=1 NETNATIVE=1 USE_LIBVPX=0 \
+            CUSTOMOPT="$WIN7_DEFS -DRTC_STATIC -DSECP256K1_STATIC -DMINIUPNP_STATICLIB -DCURL_STATICLIB -I$DEPS/include" \
+            LDFLAGS="-static -L$DEPS/lib" \
+            -j"$(nproc)"
+          ls -la eduke32.exe mapster32.exe
+
+      - name: Check Windows 7 compatibility (PE header + imports)
+        shell: python3 {0}
+        run: |
+          import re, subprocess, sys
+
+          HOST = "x86_64-w64-mingw32"
+          # DLL, которые есть в чистой Windows 7 SP1 x64.
+          WIN7_DLLS = {
+              "kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll",
+              "shlwapi.dll", "ole32.dll", "oleaut32.dll", "comctl32.dll", "comdlg32.dll",
+              "winmm.dll", "ws2_32.dll", "wsock32.dll", "mswsock.dll", "iphlpapi.dll",
+              "crypt32.dll", "bcrypt.dll", "secur32.dll", "msvcrt.dll", "imm32.dll",
+              "version.dll", "setupapi.dll", "dinput.dll", "dinput8.dll", "dsound.dll",
+              "opengl32.dll", "glu32.dll", "dwmapi.dll", "uxtheme.dll", "psapi.dll",
+              "normaliz.dll", "rpcrt4.dll", "winhttp.dll", "wininet.dll", "wldap32.dll",
+              "hid.dll", "ntdll.dll", "dbghelp.dll", "userenv.dll", "cfgmgr32.dll",
+              "dnsapi.dll", "netapi32.dll", "powrprof.dll", "avrt.dll", "msimg32.dll",
+              "usp10.dll", "propsys.dll", "d3d9.dll", "dxgi.dll", "d3d11.dll",
+          }
+          # Функции, появившиеся только в Windows 8 / 8.1 / 10.
+          WIN8_PLUS = {
+              "GetSystemTimePreciseAsFileTime", "CreateFile2", "CopyFile2",
+              "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll",
+              "GetCurrentThreadStackLimits", "SetThreadDescription", "GetThreadDescription",
+              "PrefetchVirtualMemory", "DiscardVirtualMemory", "OfferVirtualMemory",
+              "ReclaimVirtualMemory", "SetProcessMitigationPolicy", "GetProcessMitigationPolicy",
+              "GetSystemCpuSetInformation", "SetThreadSelectedCpuSets",
+              "SetThreadInformation", "GetThreadInformation",
+              "SetProcessInformation", "GetProcessInformation",
+              "InitializeSynchronizationBarrier", "EnterSynchronizationBarrier",
+              "DeleteSynchronizationBarrier", "GetOverlappedResultEx",
+              "CreateFileMappingFromApp", "MapViewOfFileFromApp", "VirtualAlloc2", "MapViewOfFile3",
+              "GetFirmwareType", "GetPackageFamilyName", "GetCurrentPackageId",
+              "GetCurrentPackageFullName", "QueryUnbiasedInterruptTimePrecise",
+              "QueryInterruptTime", "QueryInterruptTimePrecise", "GetSystemTimeAdjustmentPrecise",
+              "EnumDynamicTimeZoneInformation", "SetThreadpoolTimerEx", "SetThreadpoolWaitEx",
+              "IsWow64Process2", "ResolveDelayLoadedAPI",
+              "SetDefaultDllDirectories", "AddDllDirectory", "RemoveDllDirectory",
+              "RtlAddGrowableFunctionTable", "RtlWaitOnAddress", "RtlGetDeviceFamilyInfoEnum",
+              "GetDpiForWindow", "GetDpiForSystem", "GetSystemMetricsForDpi",
+              "AdjustWindowRectExForDpi", "SystemParametersInfoForDpi",
+              "SetProcessDpiAwarenessContext", "SetThreadDpiAwarenessContext",
+              "GetThreadDpiAwarenessContext", "GetWindowDpiAwarenessContext",
+              "AreDpiAwarenessContextsEqual", "EnableNonClientDpiScaling",
+              "GetAwarenessFromDpiAwarenessContext", "IsValidDpiAwarenessContext",
+              "GetPointerInfo", "GetPointerType", "GetPointerFrameInfo", "EnableMouseInPointer",
+              "GetPointerDevices", "RegisterPointerInputTarget", "InitializeTouchInjection",
+              "SetCoalescableTimer", "GetDisplayAutoRotationPreferences",
+              "SetDisplayAutoRotationPreferences", "LogicalToPhysicalPointForPerMonitorDPI",
+              "IsImmersiveProcess", "GetAddrInfoExCancel", "GetAddrInfoExOverlappedResult",
+              "BCryptHash", "BCryptKeyDerivation", "BCryptCreateMultiHash", "ProcessPrng",
+          }
+
+          errors = []
+          for exe in ("eduke32.exe", "mapster32.exe"):
+              out = subprocess.run([HOST + "-objdump", "-p", exe], check=True,
+                                   capture_output=True, text=True).stdout
+              print(f"===== {exe} =====")
+              hdr = {}
+              for key in ("MajorOSystemVersion", "MinorOSystemVersion",
+                          "MajorSubsystemVersion", "MinorSubsystemVersion", "Subsystem"):
+                  m = re.search(rf"^{key}\s+(\S+)", out, re.M)
+                  hdr[key] = m.group(1) if m else "?"
+                  print(f"  {key:24} {hdr[key]}")
+              if "file format pei-x86-64" not in out:
+                  errors.append(f"{exe}: not a PE32+ x86-64 executable")
+              for major, minor in (("MajorOSystemVersion", "MinorOSystemVersion"),
+                                   ("MajorSubsystemVersion", "MinorSubsystemVersion")):
+                  ver = (int(hdr[major], 16), int(hdr[minor], 16))
+                  if ver > (6, 1):
+                      errors.append(f"{exe}: {major[5:]} {ver[0]}.{ver[1]} > 6.1 (Windows 7)")
+
+              imports, dll = {}, None
+              for line in out.splitlines():
+                  m = re.match(r"\s*DLL Name:\s*(\S+)", line)
+                  if m:
+                      dll = m.group(1).lower()
+                      imports.setdefault(dll, [])
+                      continue
+                  if dll is None:
+                      continue
+                  if not line.strip():
+                      dll = None
+                      continue
+                  m = re.match(r"\s*[0-9a-fA-F]+\s+\d+\s+(\S+)\s*$", line)
+                  if m:
+                      imports[dll].append(m.group(1))
+              for d in sorted(imports):
+                  print(f"  {d}: {len(imports[d])} functions")
+                  if d not in WIN7_DLLS:
+                      errors.append(f"{exe}: imports {d}, which is not a Windows 7 system DLL")
+                  for fn in imports[d]:
+                      if fn in WIN8_PLUS:
+                          errors.append(f"{exe}: {d}!{fn} does not exist on Windows 7")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print("OK: PE header and imports are compatible with Windows 7 SP1 x64.")
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          OUT="dist/eduke32-win7-x64"
+          rm -rf dist
+          mkdir -p "$OUT"
+          cp eduke32.exe mapster32.exe "$OUT/"
+          # Текстовые файлы - с переводами строк CRLF: Блокнот Windows 7
+          # показывает файлы с одними LF в одну строку.
+          crlf() { sed 's/\r*$/\r/' "$1" > "$2"; }
+          crlf source/duke3d/gpl-2.0.txt "$OUT/gpl-2.0.txt"
+          crlf source/build/buildlic.txt "$OUT/buildlic.txt"
+          if [ "${{ inputs.include_shareware }}" = "true" ]; then
+            cp assets/shareware/DUKE3D.GRP "$OUT/"
+            # Оригинальный LICENSE.TXT - DOS-файл (CRLF), под него и посчитана
+            # сумма в SHA256SUMS; в git он может лежать с LF.
+            crlf assets/shareware/LICENSE.TXT "$OUT/LICENSE.TXT"
+            (cd "$OUT" && sed 's#assets/shareware/##' ../../assets/shareware/SHA256SUMS | sha256sum -c -)
+          fi
+          sed 's/$/\r/' > "$OUT/README-WIN7.txt" <<EOF
+          EDuke32 (eduke32-wasm fork) for Windows 7 SP1 x64 and newer
+          Commit: ${GITHUB_SHA}
+
+          eduke32.exe   - the game
+          mapster32.exe - the map editor
+
+          Both are fully static: no DLLs and no Visual C++ runtime are needed.
+          Run eduke32.exe. Without DUKE3D.GRP next to it the game downloads the
+          free shareware episode on first start; for the full game put your own
+          retail DUKE3D.GRP into this folder.
+
+          If Windows 7 shows an error about a missing entry point or DLL, please
+          report the exact text of the message.
+          EOF
+          ls -la "$OUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: eduke32-win7-x64-${{ github.sha }}
+          path: dist/eduke32-win7-x64
+          retention-days: 30
+          if-no-files-found: error
